@@ -102,6 +102,33 @@ Prefer MCP mode for persistent interactive sessions inside an MCP client; use CL
 `);
 }
 
+function printMainHelp() {
+  console.log(`pg-mcp - PostgreSQL Model Context Protocol server
+
+Usage:
+  pg-mcp                              Start stdio MCP server (default)
+  pg-mcp --mode stdio                 Start stdio MCP server
+  pg-mcp --mode http [--http-host <host>] [--http-port <port>]
+                                      Start Streamable HTTP MCP server
+  pg-mcp --mode cli --tool <name> [--database <name>] [--key value...]
+                                      Run a tool via CLI (JSON output)
+  pg-mcp --version                    Print version and exit
+  pg-mcp --help                       Print this help
+  pg-mcp --help <tool>                Print help for a specific CLI tool
+  pg-mcp --mode cli --help            List CLI tools
+  pg-mcp --mode cli --help <tool>     Print help for a specific CLI tool
+
+Flags:
+  --mode <mode>          stdio (default), http or cli
+  --http-host <host>     HTTP host (default 0.0.0.0)
+  --http-port <port>     HTTP port (default 3838)
+  --version              Print version and exit
+  --help, -h [tool]      Print this help, or help for a specific CLI tool
+
+Config: PG_MCP_CONFIG_PATH or $HOME/.config/pg-mcp/config.json
+`);
+}
+
 async function loadEnvFile(filePath: string) {
   try {
     const env = await Bun.file(filePath).text();
@@ -127,6 +154,14 @@ if (Bun.main === import.meta.path) {
 
   if (args.version) {
     console.log(version);
+    process.exit(0);
+  }
+  if ((args.help || args.helpTool) && args.mode !== "cli") {
+    if (args.helpTool) {
+      printToolHelp(args.helpTool);
+    } else {
+      printMainHelp();
+    }
     process.exit(0);
   }
   if (args.mode === "stdio") {
