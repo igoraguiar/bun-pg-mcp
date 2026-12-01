@@ -32,6 +32,31 @@ describe("parseMainArgs", () => {
     expect(args.httpHost).toBe("0.0.0.0");
   });
 
+  test("detects general help", () => {
+    const args = parseMainArgs(["--help"]);
+    expect(args.help).toBe(true);
+    expect(args.helpTool).toBeUndefined();
+    expect(args.mode).toBe("stdio");
+  });
+
+  test("detects short help flag", () => {
+    const args = parseMainArgs(["-h"]);
+    expect(args.help).toBe(true);
+    expect(args.helpTool).toBeUndefined();
+  });
+
+  test("detects tool-specific help", () => {
+    const args = parseMainArgs(["--help", "pg_list_tables"]);
+    expect(args.helpTool).toBe("pg_list_tables");
+    expect(args.help).toBe(false);
+  });
+
+  test("help is recorded alongside mode and version flags", () => {
+    const args = parseMainArgs(["--help", "--mode", "http"]);
+    expect(args.help).toBe(true);
+    expect(args.mode).toBe("http");
+  });
+
   test("mode accepts http", () => {
     const args = parseMainArgs(["--mode", "http", "--http-host", "0.0.0.0", "--http-port", "3838", "--version"]);
     expect(args.mode).toBe("http");

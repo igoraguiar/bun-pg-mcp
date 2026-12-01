@@ -7,18 +7,32 @@ export type MainArgs = {
   httpHost: string;
   httpPort: string;
   version: boolean;
+  help: boolean;
+  helpTool?: string;
 };
 
 /**
  * Parse top-level CLI arguments for pg-mcp.
- * Only mode, http-host, http-port and version are parsed here.
+ * Only mode, http-host, http-port, version and help are parsed here.
  * All other flags are left for the CLI-specific parser.
  */
 export function parseMainArgs(argv: string[]): MainArgs {
   const knownFlags = new Set(['--mode', '--http-host', '--http-port', '--version']);
   const filtered: string[] = [];
+  let help = false;
+  let helpTool: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        helpTool = next;
+        i++;
+      } else {
+        help = true;
+      }
+      continue;
+    }
     if (arg && knownFlags.has(arg)) {
       filtered.push(arg);
       if (arg !== '--version' && i + 1 < argv.length) {
@@ -60,5 +74,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     httpHost: String(values["http-host"] ?? "0.0.0.0"),
     httpPort: String(values["http-port"] ?? "3838"),
     version: Boolean(values.version),
+    help,
+    helpTool,
   };
 }
