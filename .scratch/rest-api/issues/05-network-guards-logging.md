@@ -4,9 +4,9 @@
 
 **Blocked by:** 03 (rest tracer bullet)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] An oversized JSON body is rejected with the mapped error status and envelope; it never reaches a handler
-- [ ] A slow/hung query hits the per-request timeout and answers with a timeout error inside the envelope instead of hanging
-- [ ] Exactly one structured line per request (method, path, status, durationMs) goes to stderr; nothing is written to stdout during serving
-- [ ] Normal-size requests behave exactly as in ticket 03 (no regressions in the auth/envelope matrix); verified through the HTTP black-box seam
+- [x] An oversized JSON body is rejected with the mapped error status and envelope; it never reaches a handler
+- [x] A slow/hung query hits the per-request timeout and answers with a timeout error inside the envelope instead of hanging
+- [x] Exactly one structured line per request (method, path, status, durationMs) goes to stderr; nothing is written to stdout during serving
+- [x] Normal-size requests behave exactly as in ticket 03 (no regressions in the auth/envelope matrix); verified through the HTTP black-box seam

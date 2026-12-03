@@ -10,6 +10,10 @@ interface DepOverrides {
   databases?: Record<string, { url: string; ttl?: number }>;
   getConfigError?: Error | null;
   loadConfigError?: Error | null;
+  /** Invoked for every query dispatched through the fake pool (handler-reach probe). */
+  onQuery?: () => void;
+  /** When set, queries resolve after this many ms instead of immediately (slow/hung-query simulation). */
+  queryDelayMs?: number;
 }
 
 /**
@@ -32,9 +36,20 @@ function makeDeps(overrides: DepOverrides = {}): Pick<RestDeps, "configManager" 
     },
   } as unknown as ConfigManager;
 
+  // Bun's SQL client is invoked as a tagged template (db`sql`) or via .query().
+  const makeFakeClient = () => {
+    const run = async (): Promise<any[]> => {
+      overrides.onQuery?.();
+      if (overrides.queryDelayMs) await new Promise((r) => setTimeout(r, overrides.queryDelayMs));
+      // Shaped so simple introspection tools (e.g. server version) succeed.
+      return [{ version: "PostgreSQL 17 (fake)" }];
+    };
+    return Object.assign((_strings?: TemplateStringsArray, ..._values: unknown[]) => run(), { query: () => run() });
+  };
+
   const pool = {
     get(_url: string) {
-      return { async query(): Promise<any[]> { return []; } };
+      return makeFakeClient();
     },
   } as unknown as SqlPool;
 
@@ -181,6 +196,140 @@ describe("REST discovery & health endpoints (black-box over real sockets)", () =
       const text = await res.text();
       expect(text).not.toMatch(/stack|\.ts/i);
     });
+  });
+});
+
+describe("REST network guards (black-box over real sockets)", () => {
+  it("rejects an oversized JSON body before any handler runs with a mapped status and message-only envelope", async () => {
+    let queriesRun = 0;
+    const deps = makeDeps({ databases: { prod: { url: "postgresql://user:secret@host/db" } }, onQuery: () => queriesRun++ });
+    await withServer({ ...deps, token: TOKEN, maxBodyBytes: 64 }, async (base) => {
+      const res = await fetch(`${base}/api/invoke`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        // ~200+ bytes — well above the injected 64-byte cap.
+        body: JSON.stringify({ tool: "pg_db_list", args: { junk: "x".repeat(200) } }),
+      });
+      expect(res.status).toBe(413);
+      const text = await res.text();
+      const body: any = JSON.parse(text);
+      expect(typeof body.error).toBe("string");
+      expect(text).not.toMatch(/stack|\.ts/i);
+      // The guard fires at parse time: no handler ever dispatched a query.
+      expect(queriesRun).toBe(0);
+    });
+  });
+
+  it("answers a hung query with a timeout failure envelope instead of hanging", async () => {
+    const deps = makeDeps({ databases: { prod: { url: "postgresql://u:p@h/db" } }, queryDelayMs: 5_000 });
+    await withServer({ ...deps, token: TOKEN, timeoutMs: 50 }, async (base) => {
+      const startedAt = Date.now();
+      const res = await fetch(`${base}/api/invoke`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ tool: "pg_get_server_version", args: { database: "prod" } }),
+      });
+      const elapsedMs = Date.now() - startedAt;
+      expect(res.status).toBe(500);
+      const env: any = await res.json();
+      expect(env.tool).toBe("pg_get_server_version");
+      expect(typeof env.durationMs).toBe("number");
+      expect(env.error).toMatch(/timed out/i);
+      // The guard fired long before the simulated 5 s query could finish.
+      expect(elapsedMs).toBeLessThan(2_000);
+    });
+  });
+
+  it("lets a fast query complete normally when it stays within the timeout budget", async () => {
+    const deps = makeDeps({ databases: { prod: { url: "postgresql://u:p@h/db" } }, queryDelayMs: 10 });
+    await withServer({ ...deps, token: TOKEN, timeoutMs: 500 }, async (base) => {
+      const res = await fetch(`${base}/api/invoke`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ tool: "pg_get_server_version", args: { database: "prod" } }),
+      });
+      expect(res.status).toBe(200);
+      const env: any = await res.json();
+      expect("result" in env).toBe(true);
+    });
+  });
+});
+
+interface RequestLogEntry {
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+}
+
+describe("REST request logging (one structured line per request, stdout stays clean)", () => {
+  it("emits exactly one entry per request via the injected sink with method/path/status/durationMs", async () => {
+    const entries: RequestLogEntry[] = [];
+    const deps = makeDeps({ databases: { prod: { url: "postgresql://u:p@h/db" } } });
+    await withServer({ ...deps, token: TOKEN, logRequest: (e) => entries.push(e) }, async (base) => {
+      const r1 = await fetch(`${base}/api/invoke`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ tool: "pg_get_server_version", args: { database: "prod" } }),
+      });
+      expect(r1.status).toBe(200);
+      void (await r1.text());
+
+      const r2 = await fetch(`${base}/healthz`);
+      expect(r2.status).toBe(200);
+      void (await r2.text());
+
+      const r3 = await fetch(`${base}/api/tools`); // unauthenticated → 401 still gets logged
+      expect(r3.status).toBe(401);
+      void (await r3.text());
+
+      expect(entries.length).toBe(3);
+      const [first, second, third] = entries as [RequestLogEntry, RequestLogEntry, RequestLogEntry];
+      for (const e of [first, second, third]) {
+        expect(typeof e.method).toBe("string");
+        expect(typeof e.path).toBe("string");
+        expect(Number.isInteger(e.status)).toBe(true);
+        expect(e.durationMs >= 0).toBe(true);
+      }
+      expect([first.method, first.path, first.status]).toEqual(["POST", "/api/invoke", 200]);
+      expect([second.method, second.path, second.status]).toEqual(["GET", "/healthz", 200]);
+      expect([third.method, third.path, third.status]).toEqual(["GET", "/api/tools", 401]);
+    });
+  });
+
+  it("writes the line to stderr as single-line JSON and keeps stdout empty by default", async () => {
+    const deps = makeDeps();
+    let outBuf = "";
+    let errBuf = "";
+    // Stub the real streams so we can assert destination purity; Bun's test runner writes its own
+    // output only outside this window. Casts needed because stub signatures do not match Node's
+    // full write overload set.
+    // `write` is optional so the stub can be removed again in the finally block.
+    type StreamWithWrite = { write?: (chunk: string) => boolean };
+    (process.stdout as unknown as StreamWithWrite).write = (c) => {
+      outBuf += c;
+      return true;
+    };
+    (process.stderr as unknown as StreamWithWrite).write = (c) => {
+      errBuf += c;
+      return true;
+    };
+    try {
+      await withServer(deps, async (base) => {
+        const res = await fetch(`${base}/healthz`);
+        expect(res.status).toBe(200);
+        void (await res.text());
+      });
+    } finally {
+      delete (process.stdout as unknown as StreamWithWrite).write;
+      delete (process.stderr as unknown as StreamWithWrite).write;
+    }
+    expect(outBuf).toBe("");
+    const lines = errBuf.split("\n").filter((l) => l.trim() !== "");
+    expect(lines.length).toBe(1);
+    const entry = JSON.parse(lines[0] ?? "") as RequestLogEntry;
+    expect([entry.method, entry.path, entry.status]).toEqual(["GET", "/healthz", 200]);
+    expect(entry.durationMs >= 0).toBe(true);
   });
 });
 

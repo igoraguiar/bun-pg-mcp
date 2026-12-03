@@ -189,8 +189,10 @@ if (Bun.main === import.meta.path) {
     const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
     if (bind.warning) console.error(bind.warning);
     const port = Number(args.restPort || "3839");
+    // Banner goes to stderr too: stdout stays clean for consumers piping it
+    // (per-request structured logs land on stderr as well).
     app.listen(port, bind.host, () => {
-      console.log(`REST server listening at http://${bind.host}:${port}/api/invoke`);
+      console.error(`REST server listening at http://${bind.host}:${port}/api/invoke`);
     });
   } else if (args.mode === "cli") {
     const parsed = parseCliArgs(Bun.argv.slice(2));

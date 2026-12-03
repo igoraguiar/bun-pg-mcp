@@ -5,6 +5,28 @@ import { listToolCatalog } from "./handlers.js";
 import type { ConfigManager } from "./config.js";
 import type { SqlPool } from "./sql-pool.js";
 
+/** Default maximum accepted JSON request body size (1 MiB). */
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
+/** Default per-request timeout for tool execution over the network (30 s). */
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * One structured entry per HTTP request; serialized as single-line JSON so
+ * consumers can parse stderr without buffering full lines.
+ */
+export interface RequestLogEntry {
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+}
+
+/** Default sink: one line of single-line JSON on stderr, keeping stdout clean. */
+function writeRequestLog(entry: RequestLogEntry): void {
+  process.stderr.write(`${JSON.stringify(entry)}\n`);
+}
+
 /**
  * Dependencies the REST surface needs to execute tools. The config manager and
  * pool are the shared core built once per process (see bootstrap); the optional
@@ -17,6 +39,12 @@ export interface RestDeps {
   token?: string;
   /** Server version surfaced on the open health endpoint (no secrets). */
   version?: string;
+  /** Maximum accepted JSON request body in bytes; oversized bodies are rejected at parse time (default {@linkcode DEFAULT_MAX_BODY_BYTES}). */
+  maxBodyBytes?: number;
+  /** Per-request timeout in ms applied to tool execution (default {@linkcode DEFAULT_TIMEOUT_MS}); expiry answers with a failure envelope instead of hanging. */
+  timeoutMs?: number;
+  /** Sink for the one structured log entry per request; defaults to stderr ({@linkcode writeRequestLog}). */
+  logRequest?: (entry: RequestLogEntry) => void;
 }
 
 const LOOPBACK_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);
@@ -128,19 +156,65 @@ function registerRoutes(app: ReturnType<typeof express>, deps: RestDeps): void {
       return;
     }
     const args = (body!.args && typeof body!.args === "object" ? body!.args : {}) as Record<string, unknown>;
-    const envelope = await invokeTool(toolName, args, deps);
-    res.status(OUTCOME_STATUS[classifyEnvelope(envelope)]).json(envelope);
+    // Per-request timeout guard: a slow/hung query answers with a failure
+    // envelope instead of holding the worker indefinitely.
+    try {
+      const envelope = await withTimeout(() => invokeTool(toolName, args, deps), deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+      res.status(OUTCOME_STATUS[classifyEnvelope(envelope)]).json(envelope);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          tool: toolName,
+          durationMs: 0,
+          timestamp: new Date().toISOString(),
+          error: err instanceof Error ? err.message : "Internal server error",
+        });
+      }
+    }
   });
 }
 
 /**
+ * Run `work` racing it against a rejecting timer so a slow/hung invocation
+ * answers promptly instead of holding the worker indefinitely. The underlying
+ * work is not cancelled — it keeps running until its own completion (known v1
+ * limitation).
+ */
+async function withTimeout<T>(work: () => Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work(),
+      new Promise<never>((_, rejectPromise) => {
+        timer = setTimeout(() => rejectPromise(new Error(`Query timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Build the REST application from injected dependencies and return a ready
- * Express instance. Stays thin: it wires the JSON body parser, delegates route
- * registration to {@link registerRoutes} and installs the final error handler.
+ * Express instance. Stays thin: it wires request logging, the JSON body parser
+ * (with size guard), delegates route registration to {@link registerRoutes} and
+ * installs the final error handler.
  */
 export function createRestApp(deps: RestDeps): ReturnType<typeof express> {
   const app = express();
-  app.use(express.json());
+  // One structured line per request on stderr; stdout stays clean for any
+  // consumer piping it.
+  const logRequest = deps.logRequest ?? writeRequestLog;
+  app.use((req, res, next) => {
+    const startedAt = Date.now();
+    res.on("finish", () => {
+      logRequest({ method: req.method, path: req.path, status: res.statusCode, durationMs: Date.now() - startedAt });
+    });
+    next();
+  });
+  // Oversized bodies are rejected at parse time with a mapped status and
+  // message-only body before any route handler runs.
+  app.use(express.json({ limit: String(deps.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES) }));
   registerRoutes(app, deps);
 
   // Final safety net: any unhandled throw (e.g. malformed JSON from the parser)
