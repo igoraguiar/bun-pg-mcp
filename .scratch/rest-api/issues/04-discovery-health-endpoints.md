@@ -4,9 +4,9 @@
 
 **Blocked by:** 03 (rest tracer bullet)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `GET /api/tools` behind auth returns name + description + schema-derived argument names for every registered tool, matching what CLI help already prints
-- [ ] `GET /healthz` is reachable unauthenticated and returns version plus configured-database count only — no URLs, tokens or other secrets in the body
-- [ ] The status-mapping contract holds across all routes: protected routes reject unauthenticated requests, health stays open, error responses keep the envelope shape
-- [ ] Verified through the existing HTTP black-box seam
+- [x] `GET /api/tools` behind auth returns name + description + schema-derived argument names for every registered tool, matching what CLI help already prints
+- [x] `GET /healthz` is reachable unauthenticated and returns version plus configured-database count only — no URLs, tokens or other secrets in the body
+- [x] The status-mapping contract holds across all routes: protected routes reject unauthenticated requests, health stays open, error responses keep the envelope shape
+- [x] Verified through the existing HTTP black-box seam

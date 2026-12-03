@@ -76,6 +76,20 @@ export type ToolHandler = {
 
 export const handlers: ToolHandler[] = [];
 
+/**
+ * Public discovery view of every registered tool: name, description and the
+ * argument names derived from its Zod schema. This is the single source of
+ * truth for tool metadata shared by CLI help and the REST /api/tools endpoint,
+ * so transports never drift.
+ */
+export function listToolCatalog(): { name: string; description: string; args: string[] }[] {
+  return handlers.map((h) => ({
+    name: h.name,
+    description: h.description,
+    args: Object.keys(h.schema),
+  }));
+}
+
 handlers.push({
   name: "pg_get_server_version",
   description: "Retrieves PostgreSQL version",

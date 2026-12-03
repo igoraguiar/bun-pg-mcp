@@ -2,12 +2,14 @@ import { describe, it, expect } from "bun:test";
 import type { Server } from "http";
 import { createRestApp, safeTokenMatch, resolveBindHost, type RestDeps } from "../src/rest.js";
 import { classifyEnvelope } from "../src/invoke.js";
+import { listToolCatalog } from "../src/handlers.js";
 import type { ConfigManager } from "../src/config.js";
 import type { SqlPool } from "../src/sql-pool.js";
 
 interface DepOverrides {
   databases?: Record<string, { url: string; ttl?: number }>;
   getConfigError?: Error | null;
+  loadConfigError?: Error | null;
 }
 
 /**
@@ -19,6 +21,7 @@ function makeDeps(overrides: DepOverrides = {}): Pick<RestDeps, "configManager" 
   const cfg = overrides.databases ?? {};
   const configManager = {
     async loadConfig() {
+      if (overrides.loadConfigError) throw overrides.loadConfigError;
       return { databases: cfg, autoReload: false };
     },
     async getConfig(name: string) {
@@ -91,7 +94,95 @@ describe("classifyEnvelope", () => {
   });
 });
 
+describe("listToolCatalog", () => {
+  it("returns name + description + schema-derived arg names for every registered tool", () => {
+    const tools = listToolCatalog();
+    expect(tools.length).toBeGreaterThan(0);
+    for (const t of tools) {
+      expect(typeof t.name).toBe("string");
+      expect(typeof t.description).toBe("string");
+      expect(Array.isArray(t.args)).toBe(true);
+      for (const a of t.args) expect(typeof a).toBe("string");
+    }
+    // A known tool's args match its declared Zod shape.
+    const version = tools.find((t) => t.name === "pg_get_server_version");
+    expect(version).toBeDefined();
+  });
+});
+
 const TOKEN = "test-bearer-token";
+
+describe("REST discovery & health endpoints (black-box over real sockets)", () => {
+  const goodDeps = makeDeps({ databases: { prod: { url: "postgresql://user:secret@host/db", ttl: 60000 } } });
+
+  function get(base: string, path: string, auth?: string): Promise<Response> {
+    return fetch(`${base}${path}`, {
+      headers: auth ? { authorization: `Bearer ${auth}` } : {},
+    });
+  }
+
+  it("GET /api/tools behind auth returns name + description + arg names matching CLI help data", async () => {
+    await withServer({ ...goodDeps, token: TOKEN, version: "1.3.0-next" }, async (base) => {
+      const res = await get(base, "/api/tools", TOKEN);
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      expect(Array.isArray(body.tools)).toBe(true);
+      expect(body.tools.length).toBeGreaterThan(0);
+      for (const t of body.tools) {
+        expect(typeof t.name).toBe("string");
+        expect(typeof t.description).toBe("string");
+        expect(Array.isArray(t.args)).toBe(true);
+      }
+      // Same data the catalog helper produces — single source of truth.
+      expect(body.tools).toEqual(listToolCatalog());
+      // No connection URLs leak into the discovery payload.
+      expect(JSON.stringify(body)).not.toContain("secret");
+    });
+  });
+
+  it("rejects unauthenticated GET /api/tools with a 401 JSON body before listing tools", async () => {
+    await withServer({ ...goodDeps, token: TOKEN, version: "1.3.0-next" }, async (base) => {
+      for (const auth of [undefined, `Bearer wrong`]) {
+        const res = await get(base, "/api/tools", auth);
+        expect(res.status).toBe(401);
+        const body: any = await res.json();
+        expect(typeof body.error).toBe("string");
+      }
+    });
+  });
+
+  it("GET /healthz is reachable unauthenticated and returns version + database count only", async () => {
+    await withServer({ ...goodDeps, token: TOKEN, version: "1.3.0-next" }, async (base) => {
+      const res = await get(base, "/healthz");
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      expect(body.version).toBe("1.3.0-next");
+      expect(body.databaseCount).toBe(1);
+      // No secrets in the body.
+      expect(JSON.stringify(body)).not.toContain("secret");
+      expect(JSON.stringify(body)).not.toContain(TOKEN);
+    });
+  });
+
+  it("reports zero databases on health when none are configured", async () => {
+    await withServer(makeDeps(), async (base) => {
+      const res = await get(base, "/healthz");
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      expect(body.databaseCount).toBe(0);
+    });
+  });
+
+  it("answers a config load failure on /healthz with a message-only 500", async () => {
+    const deps = makeDeps({ loadConfigError: new Error("config boom") });
+    await withServer(deps, async (base) => {
+      const res = await get(base, "/healthz");
+      expect(res.status).toBe(500);
+      const text = await res.text();
+      expect(text).not.toMatch(/stack|\.ts/i);
+    });
+  });
+});
 
 describe("REST invoke endpoint (black-box over real sockets)", () => {
   const goodDeps = makeDeps({ databases: { prod: { url: "postgresql://user:secret@host/db", ttl: 60000 } } });

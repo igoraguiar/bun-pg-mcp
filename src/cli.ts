@@ -1,4 +1,4 @@
-import { handlers } from "./handlers.js";
+import { handlers, listToolCatalog } from "./handlers.js";
 import { ConfigManager } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
 import { invokeTool } from "./invoke.js";
@@ -96,11 +96,7 @@ export function getToolSchema(toolName: string) {
  * Print CLI help as JSON to stdout: usage, supported flags, and available tools.
  */
 export function printHelp() {
-	const tools = handlers.map(h => ({
-		name: h.name,
-		description: h.description,
-		args: Object.keys(h.schema),
-	}));
+	const tools = listToolCatalog();
 	const flags = [
 		{ flag: "--tool, -t <name>", description: "Tool to execute (required unless --help or --skill is given)" },
 		{ flag: "--database, -d <name>", description: "Target database; required when multiple databases are configured" },

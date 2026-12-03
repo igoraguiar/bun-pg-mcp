@@ -185,7 +185,7 @@ if (Bun.main === import.meta.path) {
     const core = buildCore();
     installGracefulShutdown(() => core.pool.closeAll());
     const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
-    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token });
+    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version });
     const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
     if (bind.warning) console.error(bind.warning);
     const port = Number(args.restPort || "3839");
