@@ -9,6 +9,7 @@ import { createMcpServer } from "./server";
 import { version } from "../package.json";
 import { resolve } from "path";
 import { parseMainArgs } from "./args";
+import { buildCore, installGracefulShutdown } from "./bootstrap";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
 
 function printSkill() {
@@ -165,7 +166,11 @@ if (Bun.main === import.meta.path) {
     process.exit(0);
   }
   if (args.mode === "stdio") {
-    const server = createMcpServer({ version });
+    // Shared core: one config manager + pool with auto-reload wired once, and
+    // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
+    const core = buildCore();
+    installGracefulShutdown(() => core.pool.closeAll());
+    const server = createMcpServer({ version, ...core });
     await server.connect(new StdioServerTransport());
   } else if (args.mode === "cli") {
     const parsed = parseCliArgs(Bun.argv.slice(2));

@@ -1,7 +1,7 @@
-import { z } from "zod";
 import { handlers } from "./handlers.js";
 import { ConfigManager } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
+import { invokeTool } from "./invoke.js";
 
 function coerceValue(value: string): any {
 	if (value === "true") return true;
@@ -140,50 +140,19 @@ export function printToolHelp(toolName: string) {
 	}, null, 2));
 }
 
+/**
+ * Run a single tool from the CLI and return its canonical JSON envelope.
+ *
+ * The CLI constructs a fresh dependency pair per invocation (one-shot process),
+ * then delegates all validation / timing / envelope work to the shared
+ * {@link invokeTool} core so every transport executes tools identically.
+ */
 export async function runTool(
 	toolName: string,
-	args: Record<string, any>,
+	args: Record<string, unknown>,
 	_verbose = false,
 ) {
-	const handler = handlers.find((h) => h.name === toolName);
-	if (!handler) {
-		return {
-			tool: toolName,
-			durationMs: 0,
-			timestamp: new Date().toISOString(),
-			error: `Tool ${toolName} not found`,
-		};
-	}
-	// Zod pre-validation
-	try {
-		z.object(handler.schema).parse(args);
-	} catch (e: any) {
-		return {
-			tool: toolName,
-			durationMs: 0,
-			timestamp: new Date().toISOString(),
-			error: `Invalid arguments: ${e.message}`,
-		};
-	}
 	const configManager = new ConfigManager();
 	const pool = new SqlPool();
-	const start = performance.now();
-	try {
-		const result = await handler.handler(configManager, pool, args);
-		const durationMs = Math.round(performance.now() - start);
-		return {
-			tool: toolName,
-			durationMs,
-			timestamp: new Date().toISOString(),
-			result,
-		};
-	} catch (err: any) {
-		const durationMs = Math.round(performance.now() - start);
-		return {
-			tool: toolName,
-			durationMs,
-			timestamp: new Date().toISOString(),
-			error: err?.message ?? "Unknown error",
-		};
-	}
+	return invokeTool(toolName, args, { configManager, pool });
 }
