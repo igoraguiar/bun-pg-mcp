@@ -10,6 +10,7 @@ import { version } from "../package.json";
 import { resolve } from "path";
 import { parseMainArgs } from "./args";
 import { buildCore, installGracefulShutdown } from "./bootstrap";
+import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
 
 function printSkill() {
@@ -111,6 +112,8 @@ Usage:
   pg-mcp --mode stdio                 Start stdio MCP server
   pg-mcp --mode http [--http-host <host>] [--http-port <port>]
                                       Start Streamable HTTP MCP server
+  pg-mcp --mode rest [--rest-host <host>] [--rest-port <port>] [--api-token <token>]
+                                      Start REST API server (POST /api/invoke)
   pg-mcp --mode cli --tool <name> [--database <name>] [--key value...]
                                       Run a tool via CLI (JSON output)
   pg-mcp --version                    Print version and exit
@@ -120,9 +123,13 @@ Usage:
   pg-mcp --mode cli --help <tool>     Print help for a specific CLI tool
 
 Flags:
-  --mode <mode>          stdio (default), http or cli
-  --http-host <host>     HTTP host (default 0.0.0.0)
-  --http-port <port>     HTTP port (default 3838)
+  --mode <mode>          stdio (default), http, cli or rest
+  --http-host <host>     HTTP host for http mode (default 0.0.0.0)
+  --http-port <port>     HTTP port for http mode (default 3838)
+  --rest-host <host>     Bind host for rest mode (defaults per auth; see below)
+  --rest-port <port>     Port for rest mode (default 3839)
+  --api-token <token>    Bearer token for rest mode (or PG_MCP_API_TOKEN env var)
+                         No token -> binds loopback only unless a non-loopback host is requested
   --version              Print version and exit
   --help, -h [tool]      Print this help, or help for a specific CLI tool
 
@@ -172,6 +179,19 @@ if (Bun.main === import.meta.path) {
     installGracefulShutdown(() => core.pool.closeAll());
     const server = createMcpServer({ version, ...core });
     await server.connect(new StdioServerTransport());
+  } else if (args.mode === "rest") {
+    // Shared core: one config manager + pool with auto-reload wired once, plus
+    // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
+    const core = buildCore();
+    installGracefulShutdown(() => core.pool.closeAll());
+    const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
+    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token });
+    const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
+    if (bind.warning) console.error(bind.warning);
+    const port = Number(args.restPort || "3839");
+    app.listen(port, bind.host, () => {
+      console.log(`REST server listening at http://${bind.host}:${port}/api/invoke`);
+    });
   } else if (args.mode === "cli") {
     const parsed = parseCliArgs(Bun.argv.slice(2));
     if (parsed.args?.skill) {

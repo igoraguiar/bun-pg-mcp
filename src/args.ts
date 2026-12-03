@@ -1,11 +1,14 @@
 import { parseArgs } from "util";
 
-export type Mode = "stdio" | "cli" | "http";
+export type Mode = "stdio" | "cli" | "http" | "rest";
 
 export type MainArgs = {
   mode: Mode;
   httpHost: string;
   httpPort: string;
+  restHost: string;
+  restPort: string;
+  apiToken?: string;
   version: boolean;
   help: boolean;
   helpTool?: string;
@@ -17,7 +20,15 @@ export type MainArgs = {
  * All other flags are left for the CLI-specific parser.
  */
 export function parseMainArgs(argv: string[]): MainArgs {
-  const knownFlags = new Set(['--mode', '--http-host', '--http-port', '--version']);
+  const knownFlags = new Set([
+    '--mode',
+    '--http-host',
+    '--http-port',
+    '--rest-host',
+    '--rest-port',
+    '--api-token',
+    '--version',
+  ]);
   const filtered: string[] = [];
   let help = false;
   let helpTool: string | undefined;
@@ -59,6 +70,17 @@ export function parseMainArgs(argv: string[]): MainArgs {
         type: "string",
         default: "3838",
       },
+      "rest-host": {
+        type: "string",
+        default: "",
+      },
+      "rest-port": {
+        type: "string",
+        default: "3839",
+      },
+      "api-token": {
+        type: "string",
+      },
       version: {
         type: "boolean",
         default: false,
@@ -69,10 +91,15 @@ export function parseMainArgs(argv: string[]): MainArgs {
   });
 
   const mode = (values.mode as string) as Mode;
+  const restHost = String(values["rest-host"] ?? "");
+  const apiToken = values["api-token"] as string | undefined;
   return {
     mode,
     httpHost: String(values["http-host"] ?? "0.0.0.0"),
     httpPort: String(values["http-port"] ?? "3838"),
+    restHost,
+    restPort: String(values["rest-port"] ?? "3839"),
+    apiToken: apiToken || undefined,
     version: Boolean(values.version),
     help,
     helpTool,

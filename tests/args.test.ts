@@ -62,4 +62,28 @@ describe("parseMainArgs", () => {
     expect(args.mode).toBe("http");
     expect(args.version).toBe(true);
   });
+
+  test("defaults rest flags when unspecified", () => {
+    const args = parseMainArgs([]);
+    expect(args.restHost).toBe("");
+    expect(args.restPort).toBe("3839");
+    expect(args.apiToken).toBeUndefined();
+  });
+
+  test("parses rest host, port and api-token flags", () => {
+    const args = parseMainArgs([
+      "--mode",
+      "rest",
+      "--rest-host",
+      "127.0.0.1",
+      "--rest-port",
+      "5678",
+      "--api-token",
+      "s3cret",
+    ]);
+    expect(args.mode).toBe("rest");
+    expect(args.restHost).toBe("127.0.0.1");
+    expect(args.restPort).toBe("5678");
+    expect(args.apiToken).toBe("s3cret");
+  });
 });

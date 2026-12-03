@@ -31,6 +31,26 @@ export interface ToolEnvelope {
  * / result-or-error). Unknown tools and validation failures short-circuit with
  * zero duration; runtime failures carry only the error message — never a stack.
  */
+/**
+ * Semantic outcome of an invocation envelope. Transport-neutral so each
+ * surface can map it onto its own convention (HTTP status code, exit code,
+ * ...) without parsing message text.
+ */
+export type EnvelopeOutcome = "ok" | "not-found" | "bad-request" | "failure";
+
+/**
+ * Classify a canonical envelope into a transport-neutral outcome. The error
+ * prefixes produced by {@link invokeTool} are the single source of truth here;
+ * keep them adjacent so a message change forces a review of this mapping.
+ */
+export function classifyEnvelope(env: ToolEnvelope): EnvelopeOutcome {
+  if (!("error" in env)) return "ok";
+  const msg = env.error ?? "";
+  if (/^Tool .* not found$/.test(msg)) return "not-found";
+  if (msg.startsWith("Invalid arguments:")) return "bad-request";
+  return "failure";
+}
+
 export async function invokeTool(
   toolName: string,
   args: Record<string, unknown>,
