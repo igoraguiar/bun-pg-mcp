@@ -86,6 +86,60 @@ The configuration file follows this JSON schema:
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".
 
+## REST API Mode
+
+Besides the MCP transports (`stdio`, `http`) and one-shot `cli` mode, pg-mcp can run as a standalone long-running **REST** server that exposes every registered tool over plain HTTP for clients that do not speak MCP (scripts, CI jobs, web apps).
+
+### Launching
+
+```bash
+pg-mcp --mode rest [--rest-host <host>] [--rest-port <port>] [--api-token <token>]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--rest-host` | depends on auth | Bind host for rest mode (see fail-closed behavior below) |
+| `--rest-port` | `3839` | Port for rest mode |
+| `--api-token` | — | Bearer token protecting the API (or set via environment variable) |
+
+The bind port is distinct from http mode (`3838`) to avoid accidental collisions.
+
+### Authentication
+
+Every protected route requires a Bearer token. Supply it with `--api-token` or the `PG_MCP_API_TOKEN` environment variable; the token is never persisted into the config file. Send it as an `Authorization` header:
+
+```
+Authorization: Bearer <token>
+```
+
+Missing or invalid tokens get a `401` JSON body before any handler runs. **Fail closed:** if no token is configured the server binds loopback-only by default; pass an explicit non-loopback `--rest-host` to expose it on the network (a warning is printed).
+
+### Endpoints
+
+- **`POST /api/invoke`** — invoke any registered tool. Body `{ "tool": "<name>", "args": { ... } }`. Returns the same JSON envelope used by CLI mode.
+- **`GET /api/tools`** — list every registered tool with its name, description and argument names (behind auth). Same data the CLI help prints.
+- **`GET /healthz`** — liveness probe returning version + database count only, no secrets (**no authentication required**).
+
+Response envelope mirrors CLI mode (`result` on success, `error` message-only on failure). Status mapping: `200` success, `401` missing/invalid auth, `404` unknown tool, `400` malformed body or validation failure, `500` runtime failure.
+
+Because REST executes through the same transport-neutral core as CLI/MCP, credential redaction in URLs and read-only query enforcement are inherited unchanged (write attempts fail). Network guards apply request-body size limits and per-request timeouts to the invoke path.
+
+### Examples
+
+```bash
+# Invoke a tool (authenticated)
+curl -s http://<host>:3839/api/invoke \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"pg_db_list","args":{}}'
+
+# List registered tools
+curl -s http://<host>:3839/api/tools -H "Authorization: Bearer <token>"
+
+# Health check (no auth required)
+curl -s http://<host>:3839/healthz
+```
+
 ## Available Tools
 
 pg-mcp provides comprehensive tools for database management and interaction, organized into three categories: configuration management, database querying, and utility functions.

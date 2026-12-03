@@ -101,6 +101,41 @@ All tools listed by --help are registered as MCP tools with identical names and 
 An MCP prompt \`gen_types\` (optional args: database, schema, tables) generates TypeScript types for tables.
 
 Prefer MCP mode for persistent interactive sessions inside an MCP client; use CLI mode for one-shot scripted calls.
+
+## REST API Mode
+The same tools are also exposed over plain HTTP for clients that do not speak MCP (scripts, CI jobs, web apps). Start the server:
+${bunPgMcpFile} --mode rest [--rest-host <host>] [--rest-port <port>] [--api-token <token>]
+Default port is 3839; the bind host depends on authentication (below).
+
+### Authentication
+Every protected route requires a Bearer token supplied via \`--api-token\` or the PG_MCP_API_TOKEN environment variable. The token is never persisted into the config file. Send it as an Authorization header on each request:
+Authorization: Bearer <token>
+Missing or invalid tokens get a 401 JSON body before any handler runs. If no token is configured the server binds loopback-only by default (fail closed); pass an explicit non-loopback --rest-host to expose it (a warning is printed).
+
+### Endpoints
+- POST /api/invoke   Invoke any registered tool. Body: { "tool": "<name>", "args": { ... } }. Returns the same JSON envelope as CLI mode.
+- GET  /api/tools    List every registered tool with name, description and argument names (behind auth).
+- GET  /healthz      Liveness probe returning version + databaseCount only, no secrets (no auth required).
+
+Response envelope (success):
+{ "tool": "<name>", "durationMs": 0, "timestamp": "ISO", "result": ... }
+Response envelope (failure):
+{ "tool": "<name>", "durationMs": 0, "timestamp": "ISO", "error": "..." }
+
+Status mapping: 200 success; 401 missing/invalid auth; 404 unknown tool; 400 malformed body or validation failure; 500 runtime failure. Credentials are redacted in URLs exactly like CLI/MCP, and read-only query enforcement is inherited unchanged (write attempts fail). Defaults: request bodies up to 1 MiB, per-request invoke timeout of 30 s.
+
+### REST Examples
+Invoke a tool (authenticated):
+curl -s http://<host>:<port>/api/invoke \\
+  -H "Authorization: Bearer <token>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"tool":"pg_db_list","args":{}}'
+
+List registered tools:
+curl -s http://<host>:<port>/api/tools -H "Authorization: Bearer <token>"
+
+Health check (no auth required):
+curl -s http://<host>:<port>/healthz
 `);
 }
 
