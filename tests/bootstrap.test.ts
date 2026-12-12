@@ -3,11 +3,13 @@ import { buildCore, installGracefulShutdown } from "../src/bootstrap.js";
 import { ConfigManager } from "../src/config.js";
 import type { Config } from "../src/config.js";
 import { SqlPool } from "../src/sql-pool.js";
+import type { ModeCliArgs } from "../src/mode.js";
 import { promises as fs } from "fs";
 import { join } from "path";
 
 const ORIGINAL_CONFIG_PATH = process.env.PG_MCP_CONFIG_PATH;
 const ORIGINAL_POSTGRES_URL = process.env.POSTGRES_URL;
+const ORIGINAL_SINGLE_DATABASE_ENV = process.env.PG_MCP_SINGLE_DATABASE;
 
 let TEST_CONFIG_PATH: string;
 // Cores built by these tests, so afterEach can stop watchers and close pooled
@@ -31,6 +33,9 @@ describe("buildCore", () => {
     TEST_CONFIG_PATH = join(tempDir, "config.json");
     process.env.PG_MCP_CONFIG_PATH = TEST_CONFIG_PATH;
     delete process.env.POSTGRES_URL;
+    // Start each test with the env source unset so only the tests that opt in
+    // can declare the mode through it.
+    delete process.env.PG_MCP_SINGLE_DATABASE;
   });
 
   afterEach(async () => {
@@ -43,6 +48,11 @@ describe("buildCore", () => {
       process.env.POSTGRES_URL = ORIGINAL_POSTGRES_URL;
     } else {
       delete process.env.POSTGRES_URL;
+    }
+    if (ORIGINAL_SINGLE_DATABASE_ENV !== undefined) {
+      process.env.PG_MCP_SINGLE_DATABASE = ORIGINAL_SINGLE_DATABASE_ENV;
+    } else {
+      delete process.env.PG_MCP_SINGLE_DATABASE;
     }
 
     for (const core of builtCores) {
@@ -59,8 +69,8 @@ describe("buildCore", () => {
     }
   });
 
-  async function buildTrackedCore() {
-    const core = await buildCore();
+  async function buildTrackedCore(cli: ModeCliArgs = {}) {
+    const core = await buildCore(cli);
     builtCores.push(core);
     return core;
   }
@@ -99,6 +109,52 @@ describe("buildCore", () => {
     });
     const core = await buildTrackedCore();
     expect(core.mode.singleDatabase).toBe(false);
+  });
+
+  it("resolves single-database mode from the CLI flag", async () => {
+    // The config does not declare the mode; the CLI flag does. The fixed
+    // database still has to be valid.
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+      defaultDatabase: "default",
+    });
+    const core = await buildTrackedCore({ singleDatabase: true });
+    expect(core.mode.singleDatabase).toBe(true);
+  });
+
+  it("resolves single-database mode from the environment variable", async () => {
+    process.env.PG_MCP_SINGLE_DATABASE = "true";
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+      defaultDatabase: "default",
+    });
+    const core = await buildTrackedCore();
+    expect(core.mode.singleDatabase).toBe(true);
+  });
+
+  it("lets an explicit falsy env value disable the mode, overriding a config true", async () => {
+    process.env.PG_MCP_SINGLE_DATABASE = "false";
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+      singleDatabase: true,
+      defaultDatabase: "default",
+    });
+    const core = await buildTrackedCore();
+    expect(core.mode.singleDatabase).toBe(false);
+  });
+
+  it("resolves the CLI flag over an explicit falsy env value", async () => {
+    process.env.PG_MCP_SINGLE_DATABASE = "false";
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+      defaultDatabase: "default",
+    });
+    const core = await buildTrackedCore({ singleDatabase: true });
+    expect(core.mode.singleDatabase).toBe(true);
   });
 
   it("refuses to start when defaultDatabase is unset, even with one database configured", async () => {

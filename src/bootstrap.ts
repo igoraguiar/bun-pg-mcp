@@ -1,6 +1,6 @@
 import { ConfigManager, type Config } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
-import { resolveMode, type ResolvedMode } from "./mode.js";
+import { resolveMode, type ModeCliArgs, type ResolvedMode } from "./mode.js";
 
 /**
  * Core dependency pair shared by every long-lived server mode. Constructed once
@@ -23,14 +23,15 @@ export interface ServerCore {
  * pool; in single-database mode the watcher is deliberately not started
  * (ADR-0001 — a restart is the only way to change the fixed database), the
  * fixed database is validated, and one startup line names the mode.
+ *
+ * @param cli CLI-declared mode inputs (`--single-database`); the environment
+ *   variable and config sources are read from the process and the loaded config.
  */
-export async function buildCore(): Promise<ServerCore> {
+export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
   const configManager = new ConfigManager();
   const pool = new SqlPool();
   const config = await configManager.loadConfig();
-  // Only the config key declares the mode here; the CLI flag and environment
-  // variable sources are wired in a later ticket.
-  const mode = resolveMode({}, {}, config);
+  const mode = resolveMode(cli, process.env, config);
 
   if (mode.singleDatabase) {
     const fixedDatabase = resolveFixedDatabase(config);

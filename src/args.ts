@@ -10,14 +10,17 @@ export type MainArgs = {
   restPort: string;
   apiToken?: string;
   version: boolean;
+  /** `--single-database` — declares single-database mode from the CLI. */
+  singleDatabase: boolean;
   help: boolean;
   helpTool?: string;
 };
 
 /**
  * Parse top-level CLI arguments for pg-mcp.
- * Only mode, http-host, http-port, version and help are parsed here.
- * All other flags are left for the CLI-specific parser.
+ * Mode, the http/rest host+port and api-token flags, version, single-database
+ * and help are parsed here. All other flags are left for the CLI-specific
+ * parser.
  */
 export function parseMainArgs(argv: string[]): MainArgs {
   const knownFlags = new Set([
@@ -28,7 +31,12 @@ export function parseMainArgs(argv: string[]): MainArgs {
     '--rest-port',
     '--api-token',
     '--version',
+    '--single-database',
   ]);
+  // Boolean flags take no value, so the next argv entry must not be consumed
+  // as one — a stray non-flag entry after them would otherwise be pulled into
+  // the parse and rejected as an unexpected positional.
+  const booleanFlags = new Set(['--version', '--single-database']);
   const filtered: string[] = [];
   let help = false;
   let helpTool: string | undefined;
@@ -46,7 +54,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     }
     if (arg && knownFlags.has(arg)) {
       filtered.push(arg);
-      if (arg !== '--version' && i + 1 < argv.length) {
+      if (!booleanFlags.has(arg) && i + 1 < argv.length) {
         const next = argv[i + 1];
         if (next && !next.startsWith('--')) {
           filtered.push(next);
@@ -85,6 +93,10 @@ export function parseMainArgs(argv: string[]): MainArgs {
         type: "boolean",
         default: false,
       },
+      "single-database": {
+        type: "boolean",
+        default: false,
+      },
     },
     strict: false,
     allowPositionals: false,
@@ -101,6 +113,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     restPort: String(values["rest-port"] ?? "3839"),
     apiToken: apiToken || undefined,
     version: Boolean(values.version),
+    singleDatabase: Boolean(values["single-database"]),
     help,
     helpTool,
   };
