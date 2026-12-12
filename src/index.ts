@@ -208,16 +208,17 @@ if (Bun.main === import.meta.path) {
     process.exit(0);
   }
   if (args.mode === "stdio") {
-    // Shared core: one config manager + pool with auto-reload wired once, and
-    // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
-    const core = buildCore();
+    // Shared core: one config manager + pool with auto-reload wired once (or
+    // deliberately not, in single-database mode), and clean pooled-connection
+    // teardown on SIGINT/SIGTERM before exit.
+    const core = await buildCore();
     installGracefulShutdown(() => core.pool.closeAll());
     const server = createMcpServer({ version, ...core });
     await server.connect(new StdioServerTransport());
   } else if (args.mode === "rest") {
     // Shared core: one config manager + pool with auto-reload wired once, plus
     // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
-    const core = buildCore();
+    const core = await buildCore();
     installGracefulShutdown(() => core.pool.closeAll());
     const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
     const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version });

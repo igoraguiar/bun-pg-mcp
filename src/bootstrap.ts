@@ -1,5 +1,6 @@
-import { ConfigManager } from "./config.js";
+import { ConfigManager, type Config } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
+import { resolveMode, type ResolvedMode } from "./mode.js";
 
 /**
  * Core dependency pair shared by every long-lived server mode. Constructed once
@@ -9,15 +10,35 @@ import { SqlPool } from "./sql-pool.js";
 export interface ServerCore {
   configManager: ConfigManager;
   pool: SqlPool;
+  /**
+   * Mode resolved once at startup. The tool surface and the config watcher
+   * both follow it, so a running server cannot change mode mid-session.
+   */
+  mode: ResolvedMode;
 }
 
 /**
  * Build the shared core for a long-lived server mode: one ConfigManager plus one
- * SqlPool with the config watcher already reconciling live changes into the pool.
+ * SqlPool. With the mode off the config watcher reconciles live changes into the
+ * pool; in single-database mode the watcher is deliberately not started
+ * (ADR-0001 — a restart is the only way to change the fixed database), the
+ * fixed database is validated, and one startup line names the mode.
  */
-export function buildCore(): ServerCore {
+export async function buildCore(): Promise<ServerCore> {
   const configManager = new ConfigManager();
   const pool = new SqlPool();
+  const config = await configManager.loadConfig();
+  // Only the config key declares the mode here; the CLI flag and environment
+  // variable sources are wired in a later ticket.
+  const mode = resolveMode({}, {}, config);
+
+  if (mode.singleDatabase) {
+    const fixedDatabase = resolveFixedDatabase(config);
+    // stdout is the MCP protocol channel in stdio mode, so logs go to stderr.
+    console.error(`single-database mode: fixed database '${fixedDatabase}'`);
+    return { configManager, pool, mode };
+  }
+
   configManager.startWatching((newConfig) => {
     try {
       pool.reconcile(newConfig);
@@ -25,7 +46,33 @@ export function buildCore(): ServerCore {
       console.error("Auto-reload error: Failed to reconcile SqlPool", error);
     }
   });
-  return { configManager, pool };
+  return { configManager, pool, mode };
+}
+
+/**
+ * Resolve the fixed database for single-database mode: the config's
+ * `defaultDatabase` entry. It must be set and must name a configured database —
+ * even when exactly one database is configured (ADR-0001) — so a misconfigured
+ * lockdown fails loudly at startup instead of serving the wrong database.
+ */
+function resolveFixedDatabase(config: Config | null): string {
+  const name = config?.defaultDatabase?.trim();
+  if (!name) {
+    throw new Error(
+      'single-database mode requires "defaultDatabase" to be set; it names the fixed database'
+    );
+  }
+  const databases = config?.databases ?? {};
+  if (!databases[name]) {
+    const configured = Object.keys(databases);
+    throw new Error(
+      `single-database mode: "defaultDatabase" '${name}' does not name a configured database` +
+        (configured.length > 0
+          ? ` (configured: ${configured.join(", ")})`
+          : " (no databases are configured)")
+    );
+  }
+  return name;
 }
 
 type ShutdownSignal = "SIGINT" | "SIGTERM";

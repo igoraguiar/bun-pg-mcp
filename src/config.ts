@@ -29,6 +29,10 @@ export const ConfigSchema = z.object({
   databases: z.record(DbEntrySchema),
   autoReload: z.boolean().default(false),
   defaultDatabase: z.string().optional(),
+  // Optional rather than .default(false): a Zod default would make the key
+  // required in the inferred Config type, and absent already means "off" to
+  // resolveMode.
+  singleDatabase: z.boolean().optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -92,6 +96,9 @@ export class ConfigManager {
           const config: Config = {
             databases: dbEntry ? { default: dbEntry } : {},
             autoReload: true,
+            // Name the generated entry as the default so env-var-only setups
+            // can also run in single-database mode.
+            ...(dbEntry ? { defaultDatabase: "default" } : {}),
           };
           await this.saveConfig(config);
           return config;

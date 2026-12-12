@@ -100,6 +100,52 @@ describe("config.ts", () => {
         "Failed to load config"
       );
     });
+
+    it("should load a config declaring single-database mode", async () => {
+      const testConfig: Config = {
+        databases: {
+          default: {
+            url: "postgresql://user:pass@localhost:5432/testdb",
+            ttl: 60000,
+          },
+        },
+        autoReload: false,
+        singleDatabase: true,
+      };
+
+      await configManager.saveConfig(testConfig);
+
+      const loadedConfig = await configManager.loadConfig();
+
+      expect(loadedConfig?.singleDatabase).toBe(true);
+    });
+
+    it("should reject a non-boolean singleDatabase value", async () => {
+      await fs.writeFile(
+        TEST_CONFIG_PATH,
+        JSON.stringify({
+          databases: {},
+          autoReload: false,
+          singleDatabase: "yes",
+        }),
+        "utf8"
+      );
+
+      await expect(configManager.loadConfig()).rejects.toThrow(
+        "Invalid config"
+      );
+    });
+
+    it("should set defaultDatabase when bootstrapping from POSTGRES_URL", async () => {
+      process.env.POSTGRES_URL = "postgresql://user:pass@localhost:5432/testdb";
+
+      const config = await configManager.loadConfig();
+
+      expect(config?.defaultDatabase).toBe("default");
+      expect(config?.databases.default?.url).toBe(
+        "postgresql://user:pass@localhost:5432/testdb"
+      );
+    });
   });
 
   describe("saveConfig", () => {
