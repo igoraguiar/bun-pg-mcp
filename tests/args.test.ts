@@ -121,4 +121,29 @@ describe("parseMainArgs", () => {
     expect(args.singleDatabase).toBe(true);
     expect(args.mode).toBe("stdio");
   });
+
+  test("defaults databaseUrl to undefined", () => {
+    const args = parseMainArgs([]);
+    expect(args.databaseUrl).toBeUndefined();
+  });
+
+  test("parses database-url flag", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--database-url", url]);
+    expect(args.databaseUrl).toBe(url);
+  });
+
+  test("database-url flag tolerates existing flags", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--database-url", url, "--mode", "stdio"]);
+    expect(args.databaseUrl).toBe(url);
+    expect(args.mode).toBe("stdio");
+  });
+
+  test("database-url flag after a mode flag", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--mode", "cli", "--database-url", url]);
+    expect(args.mode).toBe("cli");
+    expect(args.databaseUrl).toBe(url);
+  });
 });

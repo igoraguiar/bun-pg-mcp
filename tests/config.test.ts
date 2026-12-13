@@ -146,6 +146,33 @@ describe("config.ts", () => {
         "postgresql://user:pass@localhost:5432/testdb"
       );
     });
+
+    it("should return an in-memory fixed config in place of the file", async () => {
+      // A different config lives on disk...
+      await configManager.saveConfig({
+        databases: {
+          filedb: { url: "postgresql://u:***@localhost:5432/filedb", ttl: 60000 },
+        },
+        autoReload: false,
+      });
+
+      // ...but a ConfigManager carrying a fixed config must return that one,
+      // and resolve getConfig through it, never touching the file.
+      const fixedConfig: Config = {
+        databases: {
+          default: { url: "postgresql://u:***@localhost:5432/fixeddb", ttl: 60000 },
+        },
+        autoReload: false,
+        defaultDatabase: "default",
+      };
+      const fixedManager = new ConfigManager(TEST_CONFIG_PATH, fixedConfig);
+
+      const loaded = await fixedManager.loadConfig();
+      expect(loaded).toEqual(fixedConfig);
+
+      const db = await fixedManager.getConfig("default");
+      expect(db.url).toBe("postgresql://u:***@localhost:5432/fixeddb");
+    });
   });
 
   describe("saveConfig", () => {

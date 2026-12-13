@@ -44,8 +44,18 @@ export class ConfigManager {
   private reloadTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private configPath: string | (() => string) = resolveConfigPath
+    private configPath: string | (() => string) = resolveConfigPath,
+    private fixedConfig: Config | null = null
   ) {}
+
+  /**
+   * A ConfigManager backed by an in-memory config instead of a file — used for
+   * single-database mode's `--database-url` fixed database, which is
+   * runtime-only and never read from or written to disk.
+   */
+  static forFixedDatabase(config: Config): ConfigManager {
+    return new ConfigManager(resolveConfigPath, config);
+  }
 
   /**
    * Returns the configuration file path
@@ -66,9 +76,13 @@ export class ConfigManager {
   }
 
   /**
-   * Loads the configuration from file
+   * Loads the configuration from file, or returns the in-memory fixed config
+   * when one was supplied (single-database mode's `--database-url`).
    */
   async loadConfig(): Promise<Config | null> {
+    if (this.fixedConfig) {
+      return this.fixedConfig;
+    }
     try {
       const data = await fs.readFile(this.getConfigPath(), "utf8");
       const parsed = JSON.parse(data);

@@ -241,6 +241,85 @@ describe("buildCore", () => {
     }
     expect(evicted).toBe(true);
   });
+
+  it("--database-url implies single-database mode and sets the fixed URL", async () => {
+    const url = "postgresql://user:secretpw@localhost:5432/mydb";
+    const core = await buildTrackedCore({ databaseUrl: url });
+    expect(core.mode.singleDatabase).toBe(true);
+    expect(core.mode.fixedDatabaseUrl).toBe(url);
+  });
+
+  it("--database-url wins over an explicit falsy env value", async () => {
+    process.env.PG_MCP_SINGLE_DATABASE = "false";
+    const core = await buildTrackedCore({
+      databaseUrl: "postgresql://user:secretpw@localhost:5432/mydb",
+    });
+    expect(core.mode.singleDatabase).toBe(true);
+  });
+
+  it("--database-url wins over a config false", async () => {
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+      singleDatabase: false,
+      defaultDatabase: "default",
+    });
+    const core = await buildTrackedCore({
+      databaseUrl: "postgresql://user:secretpw@localhost:5432/mydb",
+    });
+    expect(core.mode.singleDatabase).toBe(true);
+  });
+
+  it("rejects an invalid connection string at startup", async () => {
+    await expect(
+      buildTrackedCore({ databaseUrl: "not-a-valid-url" })
+    ).rejects.toThrow(/connection string/i);
+    await expect(
+      buildTrackedCore({ databaseUrl: "http://localhost:5432/db" })
+    ).rejects.toThrow(/connection string/i);
+  });
+
+  it("presents the fixed database via an in-memory config, ignoring the file", async () => {
+    // A different config lives on disk; the fixed database must win.
+    await writeConfig({
+      databases: { filedb: { url: "postgresql://u:***@localhost:5432/filedb", ttl: 60000 } },
+      autoReload: false,
+    });
+    const url = "postgresql://user:secretpw@localhost:5432/mydb";
+    const core = await buildTrackedCore({ databaseUrl: url });
+    const config = await core.configManager.loadConfig();
+    expect(config?.defaultDatabase).toBe("default");
+    expect(config?.databases.default?.url).toBe(url);
+    expect(config?.databases.default?.ttl).toBe(60000);
+    expect(config?.databases.filedb).toBeUndefined();
+  });
+
+  it("never persists the URL and needs no config file", async () => {
+    const core = await buildTrackedCore({
+      databaseUrl: "postgresql://user:secretpw@localhost:5432/mydb",
+    });
+    expect(core.mode.singleDatabase).toBe(true);
+    // The temp config path was never created: the URL is runtime-only.
+    expect(await Bun.file(TEST_CONFIG_PATH).exists()).toBe(false);
+  });
+
+  it("logs the fixed database name from the URL without credentials", async () => {
+    const logged: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+    try {
+      await buildTrackedCore({
+        databaseUrl: "postgresql://user:secretpw@localhost:5432/mydb",
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const output = logged.join("\n");
+    expect(output).toContain("single-database mode");
+    expect(output).toContain("mydb");
+    expect(output).not.toContain("secretpw");
+  });
 });
 
 interface HarnessState {

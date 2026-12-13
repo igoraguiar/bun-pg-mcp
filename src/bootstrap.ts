@@ -24,17 +24,39 @@ export interface ServerCore {
  * (ADR-0001 — a restart is the only way to change the fixed database), the
  * fixed database is validated, and one startup line names the mode.
  *
- * @param cli CLI-declared mode inputs (`--single-database`); the environment
- *   variable and config sources are read from the process and the loaded config.
+ * `--database-url` implies the mode and wins over every other declaration: the
+ * fixed database is that URL itself, presented through an in-memory config, so
+ * the config file's databases map is ignored, the `defaultDatabase` requirement
+ * is waived, and nothing is persisted.
+ *
+ * @param cli CLI-declared mode inputs (`--single-database`, `--database-url`);
+ *   the environment variable and config sources are read from the process and
+ *   the loaded config.
  */
 export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
-  const configManager = new ConfigManager();
   const pool = new SqlPool();
+  const databaseUrl = cli.databaseUrl?.trim();
+
+  // --database-url is validated up front so a typo fails at startup rather than
+  // at the first query. The fixed database is presented through an in-memory
+  // config, so the config file is neither read nor written.
+  const fixedConfig = databaseUrl
+    ? createFixedDatabaseConfig(validateDatabaseUrl(databaseUrl))
+    : null;
+
+  const configManager = fixedConfig
+    ? ConfigManager.forFixedDatabase(fixedConfig)
+    : new ConfigManager();
   const config = await configManager.loadConfig();
   const mode = resolveMode(cli, process.env, config);
 
   if (mode.singleDatabase) {
-    const fixedDatabase = resolveFixedDatabase(config);
+    // With --database-url the fixed database is the URL itself (the
+    // defaultDatabase requirement is waived); otherwise it is the config's
+    // defaultDatabase entry.
+    const fixedDatabase = mode.fixedDatabaseUrl
+      ? databaseNameFromUrl(mode.fixedDatabaseUrl)
+      : resolveFixedDatabase(config);
     // stdout is the MCP protocol channel in stdio mode, so logs go to stderr.
     console.error(`single-database mode: fixed database '${fixedDatabase}'`);
     return { configManager, pool, mode };
@@ -48,6 +70,47 @@ export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
     }
   });
   return { configManager, pool, mode };
+}
+
+/**
+ * Validate that `--database-url` is a proper PostgreSQL connection string so a
+ * typo fails at startup rather than at the first query. The error message
+ * deliberately omits the URL, which may carry credentials.
+ */
+function validateDatabaseUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("--database-url is not a valid PostgreSQL connection string");
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error("--database-url is not a valid PostgreSQL connection string");
+  }
+  return url;
+}
+
+/**
+ * Build the in-memory config that presents the `--database-url` fixed database
+ * as the sole `default` entry with the default pool TTL (60000). It is never
+ * written to disk, so the URL stays runtime-only.
+ */
+function createFixedDatabaseConfig(url: string): Config {
+  return {
+    databases: { default: { url, ttl: 60000 } },
+    autoReload: false,
+    defaultDatabase: "default",
+  };
+}
+
+/**
+ * Extract the database name from a connection string for the startup log line.
+ * Only the name is shown — never the credentials.
+ */
+function databaseNameFromUrl(url: string): string {
+  const parsed = new URL(url);
+  const name = parsed.pathname.replace(/^\//, "");
+  return name || parsed.hostname;
 }
 
 /**
