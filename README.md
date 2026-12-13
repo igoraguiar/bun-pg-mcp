@@ -5,6 +5,7 @@ PostgreSQL MCP (Model Context Protocol) server with multi-database support. This
 ## Features
 
 - Multi-database support with configuration management
+- Single-database mode for locked-down deployments (one fixed database; management tools omitted)
 - Connection pooling with automatic cleanup
 - Auto-reload configuration on file changes
 - Backward compatibility with single database setups
@@ -52,7 +53,9 @@ The configuration file follows this JSON schema:
       "ttl": 60000
     }
   },
-  "autoReload": true
+  "autoReload": true,
+  "defaultDatabase": "database_name",
+  "singleDatabase": false
 }
 ```
 
@@ -63,6 +66,8 @@ The configuration file follows this JSON schema:
     - `url`: PostgreSQL connection URL (required)
     - `ttl`: Time-to-live for connection pooling in milliseconds (default: 60000)
 - `autoReload`: Enable automatic configuration reloading when the file changes (default: false)
+- `defaultDatabase`: Name of the database used when no `database` argument is given; also the required fixed database in single-database mode
+- `singleDatabase`: Enable single-database mode (default: false)
 
 ### Configuration Example
 
@@ -85,6 +90,35 @@ The configuration file follows this JSON schema:
 ### Migration from POSTGRES_URL
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".
+
+## Single-Database Mode
+
+By default pg-mcp serves every configured database and exposes the `pg_db_*` management tools and `get_url`. **Single-database mode** serves exactly one **fixed database**: the `pg_db_*` tools and `get_url` are omitted, and no tool carries a `database` parameter. This is intended for locked-down deployments — a hosted MCP endpoint, a CI helper, or a read-only inspector — where the client should never add, remove, or repoint databases.
+
+### Declaring the mode
+
+The mode can be declared three ways. Precedence is **CLI > env > config**:
+
+| Source | How | Notes |
+|--------|-----|-------|
+| CLI flag | `--single-database` | Highest precedence |
+| Environment variable | `PG_MCP_SINGLE_DATABASE=1` | An explicit falsy value (`false`, `0`, empty) disables the mode, overriding a config `true` |
+| Config key | `"singleDatabase": true` | Lowest precedence |
+
+The fixed database is the config's `defaultDatabase` entry, which must be set and must name a configured database — even when exactly one database is configured. A misconfigured lockdown fails loudly at startup.
+
+### Runtime fixed database with `--database-url`
+
+`--database-url <url>` implies single-database mode and wins over every other declaration (including an explicit disable). The fixed database is that URL; it is runtime-only, never persisted, and the config's `databases` map is ignored (a default pool TTL of 60000 applies).
+
+> **Caveat:** `--database-url` puts credentials in argv, visible via `ps`. The `PG_MCP_SINGLE_DATABASE` environment variable (with the URL in the config file or `POSTGRES_URL`) remains the safer channel for secrets.
+
+### Behavior
+
+- The mode applies uniformly to all transports (stdio, http, rest, cli) — there is no transport through which the lockdown can be bypassed.
+- In `cli` mode, passing `--database` is a hard error.
+- The config auto-reload watcher is disabled; a restart is the only way to change the fixed database's URL or TTL.
+- `GET /healthz` reports the mode (`singleDatabase`) without secrets.
 
 ## REST API Mode
 

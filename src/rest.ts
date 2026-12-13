@@ -2,6 +2,8 @@ import express, { type RequestHandler, type Request, type Response, type NextFun
 import { createHash, timingSafeEqual } from "crypto";
 import { invokeTool, classifyEnvelope, type EnvelopeOutcome } from "./invoke.js";
 import { listToolCatalog } from "./handlers.js";
+import { deriveToolCatalog } from "./mode.js";
+import type { ResolvedMode } from "./mode.js";
 import type { ConfigManager } from "./config.js";
 import type { SqlPool } from "./sql-pool.js";
 
@@ -39,6 +41,12 @@ export interface RestDeps {
   token?: string;
   /** Server version surfaced on the open health endpoint (no secrets). */
   version?: string;
+  /**
+   * Resolved mode. The tool list and the invoke path follow the mode-aware
+   * catalog, so the single-database lockdown holds on this transport too.
+   * Absent means mode off (the full static registry).
+   */
+  mode?: ResolvedMode;
   /** Maximum accepted JSON request body in bytes; oversized bodies are rejected at parse time (default {@linkcode DEFAULT_MAX_BODY_BYTES}). */
   maxBodyBytes?: number;
   /** Per-request timeout in ms applied to tool execution (default {@linkcode DEFAULT_TIMEOUT_MS}); expiry answers with a failure envelope instead of hanging. */
@@ -108,6 +116,11 @@ const OUTCOME_STATUS: Record<EnvelopeOutcome, number> = {
  * public catalog rather than duplicating resolution logic.
  */
 function registerRoutes(app: ReturnType<typeof express>, deps: RestDeps): void {
+  // The mode-aware catalog is the single source for this transport's surface:
+  // in single-database mode the omitted tools are absent from discovery and
+  // from the invoke path alike.
+  const catalog = deriveToolCatalog(deps.mode ?? { singleDatabase: false });
+
   // Bearer auth gate for protected routes. When no token is configured it is a
   // pass-through (the server binds loopback-only in that case instead).
   const requireBearer: RequestHandler = (req, res, next) => {
@@ -125,22 +138,30 @@ function registerRoutes(app: ReturnType<typeof express>, deps: RestDeps): void {
   };
 
   // Open health probe for orchestrators: version + configured-database count
-  // only. Deliberately excluded from the Bearer gate so liveness checks need no
-  // credentials; nothing that could leak a secret is included.
+  // + the mode indicator only. Deliberately excluded from the Bearer gate so
+  // liveness checks need no credentials; nothing that could leak a secret is
+  // included (the fixed database's name is not reported — ADR-0001 treats it
+  // as sensitive, the same reason `get_url` is omitted).
   app.get("/healthz", async (_req, res) => {
     try {
       const config = await deps.configManager.loadConfig();
       const databaseCount = Object.keys(config?.databases ?? {}).length;
-      res.json({ status: "ok", version: deps.version ?? "unknown", databaseCount });
+      res.json({
+        status: "ok",
+        version: deps.version ?? "unknown",
+        databaseCount,
+        singleDatabase: deps.mode?.singleDatabase ?? false,
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "Failed to read configuration" });
     }
   });
 
-  // Self-describing discovery behind auth: every registered tool with its name,
-  // description and schema-derived argument names — same data CLI help prints.
+  // Self-describing discovery behind auth: every tool in the mode-aware
+  // catalog with its name, description and schema-derived argument names —
+  // same data CLI help prints.
   app.get("/api/tools", requireBearer, (_req, res) => {
-    res.json({ tools: listToolCatalog() });
+    res.json({ tools: listToolCatalog(catalog.tools) });
   });
 
   app.post("/api/invoke", requireBearer, async (req, res) => {

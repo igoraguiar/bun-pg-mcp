@@ -100,6 +100,79 @@ describe("config.ts", () => {
         "Failed to load config"
       );
     });
+
+    it("should load a config declaring single-database mode", async () => {
+      const testConfig: Config = {
+        databases: {
+          default: {
+            url: "postgresql://user:pass@localhost:5432/testdb",
+            ttl: 60000,
+          },
+        },
+        autoReload: false,
+        singleDatabase: true,
+      };
+
+      await configManager.saveConfig(testConfig);
+
+      const loadedConfig = await configManager.loadConfig();
+
+      expect(loadedConfig?.singleDatabase).toBe(true);
+    });
+
+    it("should reject a non-boolean singleDatabase value", async () => {
+      await fs.writeFile(
+        TEST_CONFIG_PATH,
+        JSON.stringify({
+          databases: {},
+          autoReload: false,
+          singleDatabase: "yes",
+        }),
+        "utf8"
+      );
+
+      await expect(configManager.loadConfig()).rejects.toThrow(
+        "Invalid config"
+      );
+    });
+
+    it("should set defaultDatabase when bootstrapping from POSTGRES_URL", async () => {
+      process.env.POSTGRES_URL = "postgresql://user:pass@localhost:5432/testdb";
+
+      const config = await configManager.loadConfig();
+
+      expect(config?.defaultDatabase).toBe("default");
+      expect(config?.databases.default?.url).toBe(
+        "postgresql://user:pass@localhost:5432/testdb"
+      );
+    });
+
+    it("should return an in-memory fixed config in place of the file", async () => {
+      // A different config lives on disk...
+      await configManager.saveConfig({
+        databases: {
+          filedb: { url: "postgresql://u:***@localhost:5432/filedb", ttl: 60000 },
+        },
+        autoReload: false,
+      });
+
+      // ...but a ConfigManager carrying a fixed config must return that one,
+      // and resolve getConfig through it, never touching the file.
+      const fixedConfig: Config = {
+        databases: {
+          default: { url: "postgresql://u:***@localhost:5432/fixeddb", ttl: 60000 },
+        },
+        autoReload: false,
+        defaultDatabase: "default",
+      };
+      const fixedManager = new ConfigManager(TEST_CONFIG_PATH, fixedConfig);
+
+      const loaded = await fixedManager.loadConfig();
+      expect(loaded).toEqual(fixedConfig);
+
+      const db = await fixedManager.getConfig("default");
+      expect(db.url).toBe("postgresql://u:***@localhost:5432/fixeddb");
+    });
   });
 
   describe("saveConfig", () => {

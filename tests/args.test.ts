@@ -86,4 +86,64 @@ describe("parseMainArgs", () => {
     expect(args.restPort).toBe("5678");
     expect(args.apiToken).toBe("s3cret");
   });
+
+  test("defaults singleDatabase to false", () => {
+    const args = parseMainArgs([]);
+    expect(args.singleDatabase).toBe(false);
+  });
+
+  test("parses single-database flag", () => {
+    const args = parseMainArgs(["--single-database"]);
+    expect(args.singleDatabase).toBe(true);
+  });
+
+  test("single-database flag tolerates existing flags", () => {
+    const args = parseMainArgs([
+      "--single-database",
+      "--mode",
+      "http",
+      "--http-port",
+      "5000",
+    ]);
+    expect(args.singleDatabase).toBe(true);
+    expect(args.mode).toBe("http");
+    expect(args.httpPort).toBe("5000");
+  });
+
+  test("single-database flag after a mode flag", () => {
+    const args = parseMainArgs(["--mode", "cli", "--single-database"]);
+    expect(args.mode).toBe("cli");
+    expect(args.singleDatabase).toBe(true);
+  });
+
+  test("single-database flag tolerates unknown flags", () => {
+    const args = parseMainArgs(["--single-database", "--unknown", "--mode", "stdio"]);
+    expect(args.singleDatabase).toBe(true);
+    expect(args.mode).toBe("stdio");
+  });
+
+  test("defaults databaseUrl to undefined", () => {
+    const args = parseMainArgs([]);
+    expect(args.databaseUrl).toBeUndefined();
+  });
+
+  test("parses database-url flag", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--database-url", url]);
+    expect(args.databaseUrl).toBe(url);
+  });
+
+  test("database-url flag tolerates existing flags", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--database-url", url, "--mode", "stdio"]);
+    expect(args.databaseUrl).toBe(url);
+    expect(args.mode).toBe("stdio");
+  });
+
+  test("database-url flag after a mode flag", () => {
+    const url = "postgresql://user:pass@localhost:5432/mydb";
+    const args = parseMainArgs(["--mode", "cli", "--database-url", url]);
+    expect(args.mode).toBe("cli");
+    expect(args.databaseUrl).toBe(url);
+  });
 });

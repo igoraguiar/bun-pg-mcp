@@ -1,7 +1,8 @@
 import { handlers, listToolCatalog } from "./handlers.js";
-import { ConfigManager } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
 import { invokeTool } from "./invoke.js";
+import { buildConfigManager, confirmFixedDatabase } from "./bootstrap.js";
+import { resolveMode, type ModeCliArgs } from "./mode.js";
 
 function coerceValue(value: string): any {
 	if (value === "true") return true;
@@ -142,13 +143,33 @@ export function printToolHelp(toolName: string) {
  * The CLI constructs a fresh dependency pair per invocation (one-shot process),
  * then delegates all validation / timing / envelope work to the shared
  * {@link invokeTool} core so every transport executes tools identically.
+ *
+ * The mode is resolved here (CLI inputs + env + config) so the lockdown holds
+ * on this transport too: in single-database mode a `database` argument is a
+ * hard error rather than a silently ignored flag, and `--database-url`
+ * presents its fixed database through an in-memory config exactly as the
+ * long-lived transports do.
  */
 export async function runTool(
 	toolName: string,
 	args: Record<string, unknown>,
 	_verbose = false,
+	cli: ModeCliArgs = {},
 ) {
-	const configManager = new ConfigManager();
+	const configManager = buildConfigManager(cli.databaseUrl);
 	const pool = new SqlPool();
-	return invokeTool(toolName, args, { configManager, pool });
+	const config = await configManager.loadConfig();
+	const mode = resolveMode(cli, process.env, config);
+	if (mode.singleDatabase) {
+		// A database argument is meaningless when the server serves exactly one
+		// fixed database: reject it loudly instead of silently ignoring it.
+		if (args.database !== undefined) {
+			throw new Error(
+				"--database is not accepted in single-database mode; the server serves a single fixed database",
+			);
+		}
+		// Fail loudly on a misconfigured lockdown and name the fixed database.
+		confirmFixedDatabase(mode, config);
+	}
+	return invokeTool(toolName, args, { configManager, pool, mode });
 }

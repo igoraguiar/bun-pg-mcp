@@ -9,7 +9,8 @@ import { createMcpServer } from "./server";
 import { version } from "../package.json";
 import { resolve } from "path";
 import { parseMainArgs } from "./args";
-import { buildCore, installGracefulShutdown } from "./bootstrap";
+import { buildCore, buildConfigManager, confirmFixedDatabase, installGracefulShutdown } from "./bootstrap";
+import { resolveMode } from "./mode";
 import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
 
@@ -39,10 +40,35 @@ Config schema:
       "ttl": 60000
     }
   },
-  "autoReload": true
+  "autoReload": true,
+  "defaultDatabase": "name",
+  "singleDatabase": false
 }
 
-If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created.
+If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created and named as defaultDatabase.
+
+## Single-Database Mode
+By default pg-mcp serves every configured database and exposes the pg_db_* management tools and get_url. In single-database mode it serves exactly one fixed database: the pg_db_* tools and get_url are omitted, no tool carries a database parameter, and the gen_types prompt drops its database argument. This is for locked-down deployments where the client should never add, remove, or repoint databases.
+
+Declare the mode three ways; precedence is CLI > env > config:
+  --single-database             CLI flag (highest precedence)
+  PG_MCP_SINGLE_DATABASE=1      environment variable; an explicit falsy value
+                                (false, 0, empty) disables the mode, overriding
+                                a config true
+  "singleDatabase": true        config key (lowest precedence)
+
+The fixed database is the config's defaultDatabase entry, which must be set and must name a configured database.
+
+Runtime fixed database:
+  --database-url <url>          implies single-database mode and wins over every
+                                other declaration (including an explicit disable).
+                                The fixed database is that URL; runtime-only,
+                                never persisted, and the config's databases map is
+                                ignored (default pool TTL 60000).
+
+CAVEAT: --database-url puts credentials in argv, visible via ps. The PG_MCP_SINGLE_DATABASE environment variable remains the safer channel for secrets.
+
+The mode applies uniformly to all transports (stdio, http, rest, cli). In cli mode, passing --database is a hard error. The config auto-reload watcher is disabled in this mode; a restart is the only way to change the fixed database.
 
 ## CLI Invocation
 Generic form:
@@ -165,8 +191,28 @@ Flags:
   --rest-port <port>     Port for rest mode (default 3839)
   --api-token <token>    Bearer token for rest mode (or PG_MCP_API_TOKEN env var)
                          No token -> binds loopback only unless a non-loopback host is requested
+  --single-database      Enable single-database mode (serve exactly one fixed database)
+  --database-url <url>   Runtime fixed database; implies single-database mode and wins
+                         over every other declaration. Runtime-only, never persisted.
   --version              Print version and exit
   --help, -h [tool]      Print this help, or help for a specific CLI tool
+
+Single-database mode:
+  Serves exactly one fixed database: the pg_db_* management tools and get_url are
+  omitted, and no tool carries a database parameter. Declare it three ways;
+  precedence is CLI > env > config:
+    --single-database             CLI flag (highest precedence)
+    PG_MCP_SINGLE_DATABASE=1      env var; an explicit falsy value (false, 0, empty)
+                                  disables the mode, overriding a config true
+    "singleDatabase": true        config key (lowest precedence)
+  The fixed database is the config's defaultDatabase entry, which must be set and
+  must name a configured database. --database-url <url> implies the mode and wins
+  over all of them (runtime-only, never persisted; the config's databases map is
+  ignored). CAVEAT: a URL in argv is visible via ps, so the env var remains the
+  safer channel for secrets. The mode applies to all transports (stdio, http,
+  rest, cli); in cli mode passing --database is a hard error. The config
+  auto-reload watcher is disabled, so a restart is the only way to change the
+  fixed database.
 
 Config: PG_MCP_CONFIG_PATH or $HOME/.config/pg-mcp/config.json
 `);
@@ -208,19 +254,26 @@ if (Bun.main === import.meta.path) {
     process.exit(0);
   }
   if (args.mode === "stdio") {
-    // Shared core: one config manager + pool with auto-reload wired once, and
-    // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
-    const core = buildCore();
+    // Shared core: one config manager + pool with auto-reload wired once (or
+    // deliberately not, in single-database mode), and clean pooled-connection
+    // teardown on SIGINT/SIGTERM before exit.
+    const core = await buildCore({
+      singleDatabase: args.singleDatabase,
+      databaseUrl: args.databaseUrl,
+    });
     installGracefulShutdown(() => core.pool.closeAll());
     const server = createMcpServer({ version, ...core });
     await server.connect(new StdioServerTransport());
   } else if (args.mode === "rest") {
     // Shared core: one config manager + pool with auto-reload wired once, plus
     // clean pooled-connection teardown on SIGINT/SIGTERM before exit.
-    const core = buildCore();
+    const core = await buildCore({
+      singleDatabase: args.singleDatabase,
+      databaseUrl: args.databaseUrl,
+    });
     installGracefulShutdown(() => core.pool.closeAll());
     const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
-    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version });
+    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version, mode: core.mode });
     const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
     if (bind.warning) console.error(bind.warning);
     const port = Number(args.restPort || "3839");
@@ -263,11 +316,35 @@ if (Bun.main === import.meta.path) {
         `CLI: running tool ${parsed.tool} with args ${JSON.stringify(parsed.args)}`,
       );
     }
-    const result = await runTool(parsed.tool, parsed.args, parsed.verbose);
-    console.log(JSON.stringify(result, null, 2));
+    try {
+      const result = await runTool(parsed.tool, parsed.args, parsed.verbose, {
+        singleDatabase: args.singleDatabase,
+        databaseUrl: args.databaseUrl,
+      });
+      console.log(JSON.stringify(result, null, 2));
+    } catch (err) {
+      // Hard errors (e.g. --database in single-database mode, a misconfigured
+      // lockdown, an invalid config) render as a clear message, not a stack.
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
   } else if (args.mode === "http") {
     const host = String(args.httpHost || "0.0.0.0");
     const port = String(args.httpPort || "3838");
+    // The mode is a process property: resolve it once at startup so every
+    // session server derives the same tool surface. The per-session instance
+    // model is unchanged — each session still gets its own server; only the
+    // fixed database's in-memory config is shared when --database-url is used.
+    const configManager = buildConfigManager(args.databaseUrl);
+    const config = await configManager.loadConfig();
+    const mode = resolveMode(
+      { singleDatabase: args.singleDatabase, databaseUrl: args.databaseUrl },
+      process.env,
+      config,
+    );
+    if (mode.singleDatabase) {
+      confirmFixedDatabase(mode, config);
+    }
     const app = express();
     app.use(express.json());
 
@@ -304,10 +381,12 @@ if (Bun.main === import.meta.path) {
             delete transports[transport.sessionId];
           }
         };
-        const server = createMcpServer();
-
-        // ... set up server resources, tools, and prompts ...
-
+        // The mode-aware surface is derived per session server from the
+        // process-wide mode; the fixed database's in-memory config is shared
+        // only when --database-url supplied it.
+        const server = mode.fixedDatabaseUrl
+          ? createMcpServer({ configManager, mode })
+          : createMcpServer({ mode });
         // Connect to the MCP server
         await server.connect(transport);
       } else {

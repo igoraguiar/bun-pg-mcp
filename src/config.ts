@@ -29,6 +29,10 @@ export const ConfigSchema = z.object({
   databases: z.record(DbEntrySchema),
   autoReload: z.boolean().default(false),
   defaultDatabase: z.string().optional(),
+  // Optional rather than .default(false): a Zod default would make the key
+  // required in the inferred Config type, and absent already means "off" to
+  // resolveMode.
+  singleDatabase: z.boolean().optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -40,8 +44,18 @@ export class ConfigManager {
   private reloadTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private configPath: string | (() => string) = resolveConfigPath
+    private configPath: string | (() => string) = resolveConfigPath,
+    private fixedConfig: Config | null = null
   ) {}
+
+  /**
+   * A ConfigManager backed by an in-memory config instead of a file — used for
+   * single-database mode's `--database-url` fixed database, which is
+   * runtime-only and never read from or written to disk.
+   */
+  static forFixedDatabase(config: Config): ConfigManager {
+    return new ConfigManager(resolveConfigPath, config);
+  }
 
   /**
    * Returns the configuration file path
@@ -62,9 +76,13 @@ export class ConfigManager {
   }
 
   /**
-   * Loads the configuration from file
+   * Loads the configuration from file, or returns the in-memory fixed config
+   * when one was supplied (single-database mode's `--database-url`).
    */
   async loadConfig(): Promise<Config | null> {
+    if (this.fixedConfig) {
+      return this.fixedConfig;
+    }
     try {
       const data = await fs.readFile(this.getConfigPath(), "utf8");
       const parsed = JSON.parse(data);
@@ -92,6 +110,9 @@ export class ConfigManager {
           const config: Config = {
             databases: dbEntry ? { default: dbEntry } : {},
             autoReload: true,
+            // Name the generated entry as the default so env-var-only setups
+            // can also run in single-database mode.
+            ...(dbEntry ? { defaultDatabase: "default" } : {}),
           };
           await this.saveConfig(config);
           return config;

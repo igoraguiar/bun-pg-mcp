@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ConfigManager } from "./config.js";
 import type { SqlPool } from "./sql-pool.js";
 import { getHandler } from "./handlers.js";
+import { deriveToolCatalog, type ResolvedMode } from "./mode.js";
 
 /**
  * Dependencies required to execute a registered tool. Injected by each transport
@@ -11,6 +12,13 @@ import { getHandler } from "./handlers.js";
 export interface InvocationDeps {
   configManager: ConfigManager;
   pool: SqlPool;
+  /**
+   * Resolved mode. When single-database mode is on, tool lookup and argument
+   * validation follow the mode-aware catalog instead of the static registry,
+   * so the lockdown cannot be bypassed through this transport. Absent means
+   * mode off (the full static registry).
+   */
+  mode?: ResolvedMode;
 }
 
 /**
@@ -56,7 +64,13 @@ export async function invokeTool(
   args: Record<string, unknown>,
   deps: InvocationDeps,
 ): Promise<ToolEnvelope> {
-  const handler = getHandler(toolName);
+  // The mode-aware catalog is the single source for tool lookup: in
+  // single-database mode the omitted tools are simply not in it, so they are
+  // answered as unknown tools exactly like never-registered names.
+  const mode = deps.mode ?? { singleDatabase: false };
+  const handler = deps.mode
+    ? deriveToolCatalog(mode).tools.find((h) => h.name === toolName)
+    : getHandler(toolName);
   if (!handler) {
     return {
       tool: toolName,
@@ -66,7 +80,19 @@ export async function invokeTool(
     };
   }
 
-  // Zod pre-validation
+  // In single-database mode the `database` argument is stripped from every
+  // schema. Zod would silently strip an unexpected key, so reject it
+  // explicitly: stale clients must fail fast with an actionable message.
+  if (mode.singleDatabase && "database" in args) {
+    return {
+      tool: toolName,
+      durationMs: 0,
+      timestamp: new Date().toISOString(),
+      error: "Invalid arguments: single-database mode does not accept a 'database' argument",
+    };
+  }
+
+  // Zod pre-validation against the mode-aware schema
   try {
     z.object(handler.schema).parse(args);
   } catch (e: any) {

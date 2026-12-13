@@ -1,9 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
 import { ConfigManager } from "./config";
 import { SqlPool } from "./sql-pool";
-import { handlers } from "./handlers";
+import { deriveToolCatalog, type ResolvedMode } from "./mode";
 import { pgListTables } from "./db/helpers";
 
 async function textResult(data: any): Promise<CallToolResult> {
@@ -63,25 +62,45 @@ async function resolveDatabaseName(
   return name;
 }
 
+interface McpServerOptions {
+  pool?: SqlPool;
+  configManager?: ConfigManager;
+  version?: string;
+  /** Resolved mode; defaults to multi-database (mode off). */
+  mode?: ResolvedMode;
+}
+
+/**
+ * Build the MCP server for a resolved mode. The tool surface and the gen_types
+ * prompt arguments come from the mode-aware catalog, so a single-database
+ * server omits the database-management tools and the `database` parameter.
+ * The config watcher is not started in single-database mode (ADR-0001): a
+ * restart is the only way to change the fixed database.
+ */
 export function createMcpServer({
   pool = new SqlPool(),
   configManager = new ConfigManager(),
   version = "unknown",
-} = {}) {
-  configManager.startWatching((newConfig) => {
-    try {
-      pool.reconcile(newConfig);
-    } catch (error) {
-      console.error("Auto-reload error: Failed to reconcile SqlPool", error);
-    }
-  });
+  mode = { singleDatabase: false },
+}: McpServerOptions = {}) {
+  if (!mode.singleDatabase) {
+    configManager.startWatching((newConfig) => {
+      try {
+        pool.reconcile(newConfig);
+      } catch (error) {
+        console.error("Auto-reload error: Failed to reconcile SqlPool", error);
+      }
+    });
+  }
 
   const server = new McpServer({
     name: "PG MCP Server",
     version,
   });
 
-  for (const h of handlers) {
+  const catalog = deriveToolCatalog(mode);
+
+  for (const h of catalog.tools) {
     server.tool(
       h.name,
       h.description,
@@ -102,12 +121,11 @@ export function createMcpServer({
   server.prompt(
     "gen_types",
     "Generate TypeScript types for the comma separated tables",
-    {
-      database: z.string().optional(),
-      schema: z.string().optional(),
-      tables: z.string().optional(),
-    },
-    async (args) => {
+    catalog.genTypesArgs,
+    // In single-database mode the catalog's genTypesArgs has no `database`
+    // key, so the SDK strips it and it arrives undefined; the fixed database
+    // is resolved from the config's defaultDatabase below.
+    async (args: { schema?: string; tables?: string; database?: string }) => {
       try {
         let { schema, tables, database } = args;
         schema = schema?.trim() || "public";
