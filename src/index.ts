@@ -40,10 +40,35 @@ Config schema:
       "ttl": 60000
     }
   },
-  "autoReload": true
+  "autoReload": true,
+  "defaultDatabase": "name",
+  "singleDatabase": false
 }
 
-If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created.
+If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created and named as defaultDatabase.
+
+## Single-Database Mode
+By default pg-mcp serves every configured database and exposes the pg_db_* management tools and get_url. In single-database mode it serves exactly one fixed database: the pg_db_* tools and get_url are omitted, no tool carries a database parameter, and the gen_types prompt drops its database argument. This is for locked-down deployments where the client should never add, remove, or repoint databases.
+
+Declare the mode three ways; precedence is CLI > env > config:
+  --single-database             CLI flag (highest precedence)
+  PG_MCP_SINGLE_DATABASE=1      environment variable; an explicit falsy value
+                                (false, 0, empty) disables the mode, overriding
+                                a config true
+  "singleDatabase": true        config key (lowest precedence)
+
+The fixed database is the config's defaultDatabase entry, which must be set and must name a configured database.
+
+Runtime fixed database:
+  --database-url <url>          implies single-database mode and wins over every
+                                other declaration (including an explicit disable).
+                                The fixed database is that URL; runtime-only,
+                                never persisted, and the config's databases map is
+                                ignored (default pool TTL 60000).
+
+CAVEAT: --database-url puts credentials in argv, visible via ps. The PG_MCP_SINGLE_DATABASE environment variable remains the safer channel for secrets.
+
+The mode applies uniformly to all transports (stdio, http, rest, cli). In cli mode, passing --database is a hard error. The config auto-reload watcher is disabled in this mode; a restart is the only way to change the fixed database.
 
 ## CLI Invocation
 Generic form:
@@ -166,8 +191,28 @@ Flags:
   --rest-port <port>     Port for rest mode (default 3839)
   --api-token <token>    Bearer token for rest mode (or PG_MCP_API_TOKEN env var)
                          No token -> binds loopback only unless a non-loopback host is requested
+  --single-database      Enable single-database mode (serve exactly one fixed database)
+  --database-url <url>   Runtime fixed database; implies single-database mode and wins
+                         over every other declaration. Runtime-only, never persisted.
   --version              Print version and exit
   --help, -h [tool]      Print this help, or help for a specific CLI tool
+
+Single-database mode:
+  Serves exactly one fixed database: the pg_db_* management tools and get_url are
+  omitted, and no tool carries a database parameter. Declare it three ways;
+  precedence is CLI > env > config:
+    --single-database             CLI flag (highest precedence)
+    PG_MCP_SINGLE_DATABASE=1      env var; an explicit falsy value (false, 0, empty)
+                                  disables the mode, overriding a config true
+    "singleDatabase": true        config key (lowest precedence)
+  The fixed database is the config's defaultDatabase entry, which must be set and
+  must name a configured database. --database-url <url> implies the mode and wins
+  over all of them (runtime-only, never persisted; the config's databases map is
+  ignored). CAVEAT: a URL in argv is visible via ps, so the env var remains the
+  safer channel for secrets. The mode applies to all transports (stdio, http,
+  rest, cli); in cli mode passing --database is a hard error. The config
+  auto-reload watcher is disabled, so a restart is the only way to change the
+  fixed database.
 
 Config: PG_MCP_CONFIG_PATH or $HOME/.config/pg-mcp/config.json
 `);
