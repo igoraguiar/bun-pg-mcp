@@ -77,13 +77,14 @@ export type ToolHandler = {
 export const handlers: ToolHandler[] = [];
 
 /**
- * Public discovery view of every registered tool: name, description and the
- * argument names derived from its Zod schema. This is the single source of
+ * Public discovery view of a tool list: name, description and the
+ * argument names derived from each Zod schema. This is the single source of
  * truth for tool metadata shared by CLI help and the REST /api/tools endpoint,
- * so transports never drift.
+ * so transports never drift. Defaults to the full static registry; callers in
+ * single-database mode pass the mode-aware catalog's tools instead.
  */
-export function listToolCatalog(): { name: string; description: string; args: string[] }[] {
-  return handlers.map((h) => ({
+export function listToolCatalog(tools: ToolHandler[] = handlers): { name: string; description: string; args: string[] }[] {
+  return tools.map((h) => ({
     name: h.name,
     description: h.description,
     args: Object.keys(h.schema),

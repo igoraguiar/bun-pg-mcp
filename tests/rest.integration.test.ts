@@ -7,6 +7,7 @@ import { createRestApp } from "../src/rest.js";
 import { invokeTool } from "../src/invoke.js";
 import { ConfigManager } from "../src/config.js";
 import { SqlPool } from "../src/sql-pool.js";
+import type { ResolvedMode } from "../src/mode.js";
 import { startPostgresContainer } from "./_utils_/db-container";
 
 /**
@@ -48,17 +49,19 @@ afterAll(async () => {
 async function makeConfigManager(
   databases: Record<string, { url: string; ttl?: number }>,
   defaultDatabase?: string,
+  singleDatabase?: boolean,
 ): Promise<{ cm: ConfigManager; path: string }> {
   const dir = await fs.mkdtemp("/tmp/pg-mcp-rest-int-");
   const path = join(dir, "config.json");
   const body: Record<string, unknown> = { databases, autoReload: false };
   if (defaultDatabase !== undefined) body.defaultDatabase = defaultDatabase;
+  if (singleDatabase !== undefined) body.singleDatabase = singleDatabase;
   await fs.writeFile(path, JSON.stringify(body), "utf8");
   return { cm: new ConfigManager(path), path };
 }
 
 async function withLiveServer(
-  deps: { configManager: ConfigManager; pool: SqlPool },
+  deps: { configManager: ConfigManager; pool: SqlPool; mode?: ResolvedMode },
   fn: (base: string) => Promise<void>,
 ): Promise<void> {
   const app = createRestApp({ ...deps, token: TOKEN, version: "test" });
@@ -289,6 +292,70 @@ describe("REST live-DB read-only introspection returns real data", () => {
       } finally {
         await client`DROP TABLE IF EXISTS rest_probe_t`;
       }
+      void fs.unlink(path).catch(() => {});
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Single-database mode holds over REST against a live database
+// ---------------------------------------------------------------------------
+// The lockdown must survive the real stack: real Zod validation, real name
+// resolution, real redaction and PG's READ ONLY guard — not just the faked
+// black-box wiring. The fixed database is the config's defaultDatabase entry.
+describe("REST live-DB single-database mode", () => {
+  const PASSWORD = "test_pass";
+  const MODE: ResolvedMode = { singleDatabase: true };
+
+  it("serves a successful pg_execute_query against the fixed database with no database argument", async () => {
+    const { cm, path } = await makeConfigManager({ prod: { url: liveUri } }, "prod", true);
+    const pool = new SqlPool();
+    await withLiveServer({ configManager: cm, pool, mode: MODE }, async (base) => {
+      const res = await invoke(base, {
+        tool: "pg_execute_query",
+        args: { query: "SELECT version() AS v" },
+      });
+      expect(res.status).toBe(200);
+      const env: any = await res.json();
+      expect(Array.isArray(env.result)).toBe(true);
+      expect(String(env.result[0]?.v ?? "")).toContain("PostgreSQL");
+      // Redaction holds for the fixed database's URL on the success path too.
+      expect(JSON.stringify(env)).not.toContain(PASSWORD);
+      void fs.unlink(path).catch(() => {});
+    });
+  });
+
+  it("keeps read-only enforcement unchanged: writes to the fixed database are rejected", async () => {
+    const { cm, path } = await makeConfigManager({ prod: { url: liveUri } }, "prod", true);
+    const pool = new SqlPool();
+    await withLiveServer({ configManager: cm, pool, mode: MODE }, async (base) => {
+      const res = await invoke(base, {
+        tool: "pg_execute_query",
+        args: { query: "CREATE TABLE rest_mode_ro_probe (id integer)" },
+      });
+      expect(res.status).toBe(500);
+      const env: any = await res.json();
+      expect(env.tool).toBe("pg_execute_query");
+      expect("result" in env).toBe(false);
+      expect(typeof env.error).toBe("string");
+      expect(env.error).toMatch(/read.only/i);
+      // The fixed database's credentials never leak into the error envelope.
+      expect(JSON.stringify(env)).not.toContain(PASSWORD);
+      void fs.unlink(path).catch(() => {});
+    });
+  });
+
+  it("rejects a database argument over REST in single-database mode", async () => {
+    const { cm, path } = await makeConfigManager({ prod: { url: liveUri } }, "prod", true);
+    const pool = new SqlPool();
+    await withLiveServer({ configManager: cm, pool, mode: MODE }, async (base) => {
+      const res = await invoke(base, {
+        tool: "pg_get_server_version",
+        args: { database: "prod" },
+      });
+      expect(res.status).toBe(400);
+      const env: any = await res.json();
+      expect(env.error).toMatch(/^Invalid arguments:/);
       void fs.unlink(path).catch(() => {});
     });
   });

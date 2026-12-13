@@ -9,7 +9,8 @@ import { createMcpServer } from "./server";
 import { version } from "../package.json";
 import { resolve } from "path";
 import { parseMainArgs } from "./args";
-import { buildCore, installGracefulShutdown } from "./bootstrap";
+import { buildCore, buildConfigManager, confirmFixedDatabase, installGracefulShutdown } from "./bootstrap";
+import { resolveMode } from "./mode";
 import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
 
@@ -227,7 +228,7 @@ if (Bun.main === import.meta.path) {
     });
     installGracefulShutdown(() => core.pool.closeAll());
     const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
-    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version });
+    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version, mode: core.mode });
     const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
     if (bind.warning) console.error(bind.warning);
     const port = Number(args.restPort || "3839");
@@ -270,11 +271,35 @@ if (Bun.main === import.meta.path) {
         `CLI: running tool ${parsed.tool} with args ${JSON.stringify(parsed.args)}`,
       );
     }
-    const result = await runTool(parsed.tool, parsed.args, parsed.verbose);
-    console.log(JSON.stringify(result, null, 2));
+    try {
+      const result = await runTool(parsed.tool, parsed.args, parsed.verbose, {
+        singleDatabase: args.singleDatabase,
+        databaseUrl: args.databaseUrl,
+      });
+      console.log(JSON.stringify(result, null, 2));
+    } catch (err) {
+      // Hard errors (e.g. --database in single-database mode, a misconfigured
+      // lockdown, an invalid config) render as a clear message, not a stack.
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
   } else if (args.mode === "http") {
     const host = String(args.httpHost || "0.0.0.0");
     const port = String(args.httpPort || "3838");
+    // The mode is a process property: resolve it once at startup so every
+    // session server derives the same tool surface. The per-session instance
+    // model is unchanged — each session still gets its own server; only the
+    // fixed database's in-memory config is shared when --database-url is used.
+    const configManager = buildConfigManager(args.databaseUrl);
+    const config = await configManager.loadConfig();
+    const mode = resolveMode(
+      { singleDatabase: args.singleDatabase, databaseUrl: args.databaseUrl },
+      process.env,
+      config,
+    );
+    if (mode.singleDatabase) {
+      confirmFixedDatabase(mode, config);
+    }
     const app = express();
     app.use(express.json());
 
@@ -311,10 +336,12 @@ if (Bun.main === import.meta.path) {
             delete transports[transport.sessionId];
           }
         };
-        const server = createMcpServer();
-
-        // ... set up server resources, tools, and prompts ...
-
+        // The mode-aware surface is derived per session server from the
+        // process-wide mode; the fixed database's in-memory config is shared
+        // only when --database-url supplied it.
+        const server = mode.fixedDatabaseUrl
+          ? createMcpServer({ configManager, mode })
+          : createMcpServer({ mode });
         // Connect to the MCP server
         await server.connect(transport);
       } else {

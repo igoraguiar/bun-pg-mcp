@@ -35,30 +35,16 @@ export interface ServerCore {
  */
 export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
   const pool = new SqlPool();
-  const databaseUrl = cli.databaseUrl?.trim();
 
   // --database-url is validated up front so a typo fails at startup rather than
   // at the first query. The fixed database is presented through an in-memory
   // config, so the config file is neither read nor written.
-  const fixedConfig = databaseUrl
-    ? createFixedDatabaseConfig(validateDatabaseUrl(databaseUrl))
-    : null;
-
-  const configManager = fixedConfig
-    ? ConfigManager.forFixedDatabase(fixedConfig)
-    : new ConfigManager();
+  const configManager = buildConfigManager(cli.databaseUrl);
   const config = await configManager.loadConfig();
   const mode = resolveMode(cli, process.env, config);
 
   if (mode.singleDatabase) {
-    // With --database-url the fixed database is the URL itself (the
-    // defaultDatabase requirement is waived); otherwise it is the config's
-    // defaultDatabase entry.
-    const fixedDatabase = mode.fixedDatabaseUrl
-      ? databaseNameFromUrl(mode.fixedDatabaseUrl)
-      : resolveFixedDatabase(config);
-    // stdout is the MCP protocol channel in stdio mode, so logs go to stderr.
-    console.error(`single-database mode: fixed database '${fixedDatabase}'`);
+    confirmFixedDatabase(mode, config);
     return { configManager, pool, mode };
   }
 
@@ -70,6 +56,39 @@ export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
     }
   });
   return { configManager, pool, mode };
+}
+
+/**
+ * Build the ConfigManager for a process. With `--database-url`, the fixed
+ * database is that URL presented through an in-memory config — validated up
+ * front so a typo fails at startup, never persisted, and the config file's
+ * databases map is ignored. Otherwise a file-backed manager. Shared by the
+ * long-lived transports (buildCore) and the one-shot CLI runner so the fixed
+ * database is presented identically everywhere.
+ */
+export function buildConfigManager(databaseUrl: string | undefined): ConfigManager {
+  const url = databaseUrl?.trim();
+  if (url) {
+    return ConfigManager.forFixedDatabase(createFixedDatabaseConfig(validateDatabaseUrl(url)));
+  }
+  return new ConfigManager();
+}
+
+/**
+ * Validate the fixed database for single-database mode and log the one
+ * startup line naming it. With `--database-url` the fixed database is the URL
+ * itself (the `defaultDatabase` requirement is waived); otherwise it is the
+ * config's `defaultDatabase` entry, which must be set and must name a
+ * configured database — even when exactly one database is configured
+ * (ADR-0001) — so a misconfigured lockdown fails loudly instead of serving
+ * the wrong database.
+ */
+export function confirmFixedDatabase(mode: ResolvedMode, config: Config | null): void {
+  const fixedDatabase = mode.fixedDatabaseUrl
+    ? databaseNameFromUrl(mode.fixedDatabaseUrl)
+    : resolveFixedDatabase(config);
+  // stdout is the MCP protocol channel in stdio mode, so logs go to stderr.
+  console.error(`single-database mode: fixed database '${fixedDatabase}'`);
 }
 
 /**

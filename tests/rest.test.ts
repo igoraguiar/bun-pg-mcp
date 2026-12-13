@@ -333,6 +333,90 @@ describe("REST request logging (one structured line per request, stdout stays cl
   });
 });
 
+describe("REST single-database mode enforcement (black-box over real sockets)", () => {
+  const modeDeps = makeDeps({ databases: { prod: { url: "postgresql://user:secret@host/db", ttl: 60000 } } });
+  const MODE = { singleDatabase: true } as const;
+
+  async function invoke(base: string, body: unknown) {
+    return fetch(`${base}/api/invoke`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it("answers every omitted tool (pg_db_* and get_url) with the unknown-tool 404 envelope", async () => {
+    await withServer({ ...modeDeps, mode: MODE }, async (base) => {
+      for (const tool of ["pg_db_list", "pg_db_add", "pg_db_update", "pg_db_remove", "pg_db_reload", "get_url"]) {
+        const res = await invoke(base, { tool, args: {} });
+        expect(res.status).toBe(404);
+        const env: any = await res.json();
+        expect(env.error).toBe(`Tool ${tool} not found`);
+      }
+    });
+  });
+
+  it("rejects a database argument with the invalid-arguments 400 envelope", async () => {
+    await withServer({ ...modeDeps, mode: MODE }, async (base) => {
+      const res = await invoke(base, { tool: "pg_list_tables", args: { database: "prod" } });
+      expect(res.status).toBe(400);
+      const env: any = await res.json();
+      expect(env.error).toMatch(/^Invalid arguments:/);
+      expect(env.error).toMatch(/database/);
+    });
+  });
+
+  it("serves a successful invoke against the fixed database with no database argument", async () => {
+    await withServer({ ...modeDeps, mode: MODE }, async (base) => {
+      const res = await invoke(base, { tool: "pg_get_server_version", args: {} });
+      expect(res.status).toBe(200);
+      const env: any = await res.json();
+      expect(env.tool).toBe("pg_get_server_version");
+      expect("result" in env).toBe(true);
+      expect("error" in env).toBe(false);
+      // No secrets leak into the response.
+      expect(JSON.stringify(env)).not.toContain("secret");
+    });
+  });
+
+  it("lists only the mode-aware catalog on /api/tools: no omitted tools, no database argument", async () => {
+    await withServer({ ...modeDeps, mode: MODE }, async (base) => {
+      const res = await fetch(`${base}/api/tools`);
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      const names = body.tools.map((t: any) => t.name);
+      for (const hidden of ["pg_db_list", "pg_db_add", "pg_db_update", "pg_db_remove", "pg_db_reload", "get_url"]) {
+        expect(names).not.toContain(hidden);
+      }
+      for (const t of body.tools) {
+        expect(t.args).not.toContain("database");
+      }
+      expect(names.length).toBeGreaterThan(0);
+    });
+  });
+
+  it("reports the mode on /healthz without secrets", async () => {
+    await withServer({ ...modeDeps, mode: MODE, version: "1.3.0-next" }, async (base) => {
+      const res = await fetch(`${base}/healthz`);
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      expect(body.singleDatabase).toBe(true);
+      expect(body.version).toBe("1.3.0-next");
+      expect(JSON.stringify(body)).not.toContain("secret");
+    });
+  });
+
+  it("keeps the full surface and reports mode off when the mode is not declared", async () => {
+    await withServer({ ...modeDeps }, async (base) => {
+      const res = await invoke(base, { tool: "pg_db_list", args: {} });
+      expect(res.status).toBe(200);
+      void (await res.text());
+      const health = await (await fetch(`${base}/healthz`)).json() as any;
+      expect(health.singleDatabase).toBe(false);
+    });
+  });
+});
+
 describe("REST invoke endpoint (black-box over real sockets)", () => {
   const goodDeps = makeDeps({ databases: { prod: { url: "postgresql://user:secret@host/db", ttl: 60000 } } });
 
