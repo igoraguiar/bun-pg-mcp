@@ -190,6 +190,34 @@ describe("buildCore", () => {
     }
   });
 
+  it("fails startup naming a malformed pool URL parameter", async () => {
+    await writeConfig({
+      databases: {
+        default: {
+          url: "postgresql://u:***@localhost:5432/db?max=abc",
+          ttl: 60000,
+        },
+      },
+      autoReload: false,
+    });
+    await expect(buildTrackedCore()).rejects.toThrow(/max.*connection URL/);
+  });
+
+  it("fails startup on a camelCase pool URL near-miss", async () => {
+    await writeConfig({
+      databases: {
+        default: {
+          url: "postgresql://u:***@localhost:5432/db?idleTimeout=20",
+          ttl: 60000,
+        },
+      },
+      autoReload: false,
+    });
+    await expect(buildTrackedCore()).rejects.toThrow(
+      /idle_timeout.*seconds/,
+    );
+  });
+
   it("logs the mode and the fixed database on startup", async () => {
     await writeConfig({
       databases: { mydb: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },

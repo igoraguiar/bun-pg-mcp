@@ -1,7 +1,7 @@
 // SqlPool class for managing Bun SQL clients
 import { SQL } from "bun";
 import type { Config } from "./config";
-import { resolvePool, type PoolInputs, type PoolOptions } from "./pool-config";
+import { resolvePool, stripPoolQueryParams, type PoolInputs, type PoolOptions } from "./pool-config";
 
 interface PoolEntry {
   client: SQL;
@@ -63,7 +63,9 @@ export class SqlPool {
       return this.pool[database].client;
     }
     // The single point where pg-mcp's configuration becomes Bun's configuration.
-    const client = new SQL({ url: database, ...poolOptions });
+    // Pool query parameters are stripped so Bun cannot re-arbitrate precedence
+    // against the options pg-mcp already resolved (ADR-0002).
+    const client = new SQL({ url: stripPoolQueryParams(database), ...poolOptions });
     this.pool[database] = { client, lastUsed: now };
     return client;
   }

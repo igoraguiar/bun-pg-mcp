@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { resolvePool } from "../src/pool-config";
+import { resolvePool, stripPoolQueryParams } from "../src/pool-config";
 
 /**
  * The pure resolver is the feature's primary seam (spec, Testing Decisions):
@@ -366,5 +366,158 @@ describe("resolvePool — environment-variable defaults", () => {
         { env: { PG_MCP_POOL_MAX: "nonsense" } },
       ),
     ).toThrow(/PG_MCP_POOL_MAX/);
+  });
+});
+
+
+describe("resolvePool — connection URL pool parameters", () => {
+  const base = "postgresql://user:secret@localhost:5432/db";
+
+  it.each([
+    ["max=4", "max", 4],
+    ["idle_timeout=15", "idleTimeout", 15],
+    ["connection_timeout=5", "connectionTimeout", 5],
+    ["connect_timeout=5", "connectionTimeout", 5],
+    ["max_lifetime=3600", "maxLifetime", 3600],
+  ] as const)(
+    "reads %s from the URL and reports url as source",
+    (query, key, expected) => {
+      const resolved = resolvePool({ url: `${base}?${query}` });
+
+      expect(resolved.options[key]).toBe(expected);
+      expect(resolved.sources[key]).toBe("url");
+    },
+  );
+
+  it("reads prepare from the URL as a boolean", () => {
+    const resolved = resolvePool({ url: `${base}?prepare=false` });
+
+    expect(resolved.options.prepare).toBe(false);
+    expect(resolved.sources.prepare).toBe("url");
+  });
+
+  it("lets a URL parameter override the environment default", () => {
+    const resolved = resolvePool(
+      { url: `${base}?max=4` },
+      { env: { PG_MCP_POOL_MAX: "8" } },
+    );
+
+    expect(resolved.options.max).toBe(4);
+    expect(resolved.sources.max).toBe("url");
+  });
+
+  it("lets config override the same option in the URL", () => {
+    const resolved = resolvePool({
+      url: `${base}?max=4`,
+      pool: { max: 2 },
+    });
+
+    expect(resolved.options.max).toBe(2);
+    expect(resolved.sources.max).toBe("config");
+  });
+
+  it("resolves config > URL > env > default independently per field", () => {
+    const resolved = resolvePool(
+      { url: `${base}?idle_timeout=20&max=6`, pool: { max: 2 } },
+      { env: { PG_MCP_POOL_IDLE_TIMEOUT: "10", PG_MCP_POOL_PREPARE: "false" } },
+    );
+
+    expect(resolved.options).toEqual({
+      max: 2,
+      idleTimeout: 20,
+      connectionTimeout: 30,
+      maxLifetime: 0,
+      prepare: false,
+    });
+    expect(resolved.sources).toEqual({
+      max: "config",
+      idleTimeout: "url",
+      connectionTimeout: "default",
+      maxLifetime: "default",
+      prepare: "env",
+    });
+  });
+
+  it.each([
+    ["idleTimeout=20", "idle_timeout", "seconds"],
+    ["connectionTimeout=5", "connection_timeout", "seconds"],
+    ["connectTimeout=5", "connect_timeout", "seconds"],
+    ["maxLifetime=60", "max_lifetime", "seconds"],
+    ["idle_timout=20", "idle_timeout", "seconds"],
+    ["maxConnections=4", "max", "integer"],
+    ["prepared=false", "prepare", "boolean"],
+  ] as const)(
+    "rejects near-miss URL key %s naming the correct spelling %s",
+    (query, correctSpelling, unitHint) => {
+      expect(() => resolvePool({ url: `${base}?${query}` })).toThrow(
+        new RegExp(`${correctSpelling}.*${unitHint}|${unitHint}.*${correctSpelling}`),
+      );
+    },
+  );
+
+  it("near-miss errors identify the connection URL as the source and never print credentials", () => {
+    expect(() => resolvePool({ url: `${base}?idleTimeout=20` })).toThrow(
+      /connection URL/,
+    );
+    try {
+      resolvePool({ url: `${base}?idleTimeout=20` });
+      throw new Error("expected near-miss to throw");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      expect(message).not.toContain("secret");
+      expect(message).not.toContain(base);
+    }
+  });
+
+  it.each([
+    ["max=abc", "max"],
+    ["max=0", "max"],
+    ["max=-1", "max"],
+    ["max=2.5", "max"],
+    ["idle_timeout=abc", "idle_timeout"],
+    ["idle_timeout=-1", "idle_timeout"],
+    ["connection_timeout=abc", "connection_timeout"],
+    ["connection_timeout=-1", "connection_timeout"],
+    ["max_lifetime=abc", "max_lifetime"],
+    ["max_lifetime=-1", "max_lifetime"],
+    ["prepare=maybe", "prepare"],
+  ] as const)(
+    "rejects malformed URL value %s naming the key, URL source and value",
+    (query, key) => {
+      try {
+        resolvePool({ url: `${base}?${query}` });
+        throw new Error("expected malformed URL value to throw");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        expect(message).toContain(key);
+        expect(message).toContain("connection URL");
+      }
+    },
+  );
+
+  it("rejects malformed URL values even when a config value overrides the same option", () => {
+    expect(() =>
+      resolvePool({ url: `${base}?max=abc`, pool: { max: 2 } }),
+    ).toThrow(/max/);
+  });
+
+  it("leaves non-pool query keys exactly as written", () => {
+    const url = `${base}?application_name=api&search_path=app&max=4&statement_timeout=5000`;
+    const stripped = stripPoolQueryParams(url);
+
+    expect(stripped).toBe(
+      `${base}?application_name=api&search_path=app&statement_timeout=5000`,
+    );
+  });
+
+  it("preserves raw encoding and order of unrelated query keys", () => {
+    const url = `${base}?options=-c%20search_path%3Dapp&application_name=a+b&max_lifetime=60`;
+    expect(stripPoolQueryParams(url)).toBe(
+      `${base}?options=-c%20search_path%3Dapp&application_name=a+b`,
+    );
+  });
+
+  it("returns a URL without a query unchanged", () => {
+    expect(stripPoolQueryParams(base)).toBe(base);
   });
 });

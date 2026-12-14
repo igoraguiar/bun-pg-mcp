@@ -2,9 +2,10 @@
  * Connection-pool option resolution (ADR-0002).
  *
  * This module is the feature's single seam between pg-mcp's configuration and
- * Bun's SQL client: it turns a database entry's declared `pool` block into the
- * effective options handed to the client, and reports where each effective value
- * came from so the tool surface can display them without re-deriving precedence.
+ * Bun's SQL client: it turns a database entry's declared `pool` block, its
+ * connection URL's pool parameters, and the environment into the effective
+ * options handed to the client, and reports where each effective value came
+ * from so the tool surface can display them without re-deriving precedence.
  *
  * It is **pure** — every input is passed in and it performs no filesystem,
  * network or database access — mirroring `resolveMode` in `./mode.ts`.
@@ -37,6 +38,8 @@ export interface PoolOptions {
 
 /** The slice of a configured database entry that can declare pool options. */
 export interface PoolConfigSource {
+  /** Connection URL; its query string may carry snake_case pool parameters. */
+  url?: string;
   pool?: PoolOptions;
 }
 
@@ -47,10 +50,18 @@ export interface PoolInputs {
 }
 
 /**
- * Where an effective pool value came from. The URL and CLI levels are added by
- * later tickets and slot into the same vocabulary.
+ * Where an effective pool value came from. The CLI level is added by a later
+ * ticket and slots into the same vocabulary.
  */
-export type PoolSource = "config" | "env" | "default";
+export type PoolSource = "config" | "url" | "env" | "default";
+
+type PoolValueMap = {
+  max: number;
+  idleTimeout: number;
+  connectionTimeout: number;
+  maxLifetime: number;
+  prepare: boolean;
+};
 
 /** Environment variable supplying each option as a deployment-wide default. */
 export const POOL_ENV_VARS: Readonly<Record<keyof PoolOptions, string>> = {
@@ -60,6 +71,43 @@ export const POOL_ENV_VARS: Readonly<Record<keyof PoolOptions, string>> = {
   maxLifetime: "PG_MCP_POOL_MAX_LIFETIME",
   prepare: "PG_MCP_POOL_PREPARE",
 };
+
+/** Accepted connection-URL query keys (Bun's snake_case spellings). */
+const URL_POOL_KEYS: ReadonlyMap<string, keyof PoolOptions> = new Map([
+  ["max", "max"],
+  ["idle_timeout", "idleTimeout"],
+  ["connection_timeout", "connectionTimeout"],
+  ["connect_timeout", "connectionTimeout"],
+  ["max_lifetime", "maxLifetime"],
+  ["prepare", "prepare"],
+]);
+
+interface NearMissTarget {
+  option: keyof PoolOptions;
+  normalized: string;
+  spelling: string;
+  allowTypo: boolean;
+}
+
+/**
+ * Keys recognized as a pool option written in the wrong shape (camelCase or a
+ * near-miss spelling). Legitimate server parameters are not close enough to
+ * match; `connect_timeout` is accepted above so it never lands here.
+ */
+const NEAR_MISS_TARGETS: readonly NearMissTarget[] = [
+  { option: "max", normalized: "max", spelling: "max", allowTypo: false },
+  { option: "max", normalized: "maxconnections", spelling: "max", allowTypo: false },
+  { option: "max", normalized: "maxconnection", spelling: "max", allowTypo: false },
+  { option: "max", normalized: "maximum", spelling: "max", allowTypo: false },
+  { option: "idleTimeout", normalized: "idletimeout", spelling: "idle_timeout", allowTypo: true },
+  { option: "connectionTimeout", normalized: "connectiontimeout", spelling: "connection_timeout", allowTypo: true },
+  { option: "connectionTimeout", normalized: "connecttimeout", spelling: "connect_timeout", allowTypo: true },
+  { option: "maxLifetime", normalized: "maxlifetime", spelling: "max_lifetime", allowTypo: true },
+  { option: "prepare", normalized: "prepare", spelling: "prepare", allowTypo: false },
+  { option: "prepare", normalized: "prepared", spelling: "prepare", allowTypo: false },
+  { option: "prepare", normalized: "preparedstatements", spelling: "prepare", allowTypo: false },
+  { option: "prepare", normalized: "preparestatements", spelling: "prepare", allowTypo: false },
+];
 
 /** Outcome of {@linkcode resolvePool}: effective options plus their provenance. */
 export interface ResolvedPool {
@@ -87,77 +135,207 @@ const DEFAULT_OPTIONS: Readonly<PoolOptions> = {
   prepare: DEFAULT_PREPARE,
 };
 
+function expectedValue(key: keyof PoolOptions): string {
+  if (key === "max") return "an integer of at least 1";
+  if (key === "prepare") return "a boolean (true, false, 1 or 0)";
+  return "a finite number of at least 0 (seconds)";
+}
+
+function malformedOption(
+  key: keyof PoolOptions,
+  source: string,
+  raw: string,
+): Error {
+  return new Error(
+    `Invalid pool option "${key}" from ${source}: expected ${expectedValue(key)}, got ${JSON.stringify(raw)}`,
+  );
+}
+
+/**
+ * Parse and validate a string value for one option. Shared by every string
+ * source (environment variables, URL query parameters and later CLI flags) so
+ * the bounds are identical wherever a value originates.
+ */
+function parsePoolString<K extends keyof PoolOptions>(
+  key: K,
+  raw: string,
+  source: string,
+): PoolValueMap[K] {
+  const trimmed = raw.trim();
+  if (key === "prepare") {
+    const normalized = trimmed.toLowerCase();
+    if (normalized === "true" || normalized === "1") return true as PoolValueMap[K];
+    if (normalized === "false" || normalized === "0") return false as PoolValueMap[K];
+    throw malformedOption(key, source, raw);
+  }
+  const value = trimmed === "" ? Number.NaN : Number(trimmed);
+  if (!Number.isFinite(value)) throw malformedOption(key, source, raw);
+  if (key === "max") {
+    if (!Number.isInteger(value) || value < 1) throw malformedOption(key, source, raw);
+    return value as PoolValueMap[K];
+  }
+  if (value < 0) throw malformedOption(key, source, raw);
+  return value as PoolValueMap[K];
+}
+
+function setPoolOption(
+  target: Partial<PoolOptions>,
+  key: keyof PoolOptions,
+  value: number | boolean,
+): void {
+  if (key === "prepare") {
+    target.prepare = value as boolean;
+  } else {
+    target[key] = value as number;
+  }
+}
+
 /** Parse the environment layer, validating every variable that is present. */
 function parseEnvPool(
   env: Readonly<Record<string, string | undefined>>,
 ): Partial<PoolOptions> {
   const parsed: Partial<PoolOptions> = {};
-
-  const max = env[POOL_ENV_VARS.max];
-  if (max !== undefined) {
-    const value = parseEnvNumber(POOL_ENV_VARS.max, max);
-    if (!Number.isInteger(value) || value < 1) {
-      throw malformedEnv(
-        POOL_ENV_VARS.max,
-        "an integer of at least 1",
-        max,
-      );
-    }
-    parsed.max = value;
-  }
-
-  for (const key of ["idleTimeout", "connectionTimeout", "maxLifetime"] as const) {
-    const raw = env[POOL_ENV_VARS[key]];
+  for (const key of Object.keys(POOL_ENV_VARS) as (keyof PoolOptions)[]) {
+    const name = POOL_ENV_VARS[key];
+    const raw = env[name];
     if (raw === undefined) continue;
-    const value = parseEnvNumber(POOL_ENV_VARS[key], raw);
-    if (value < 0) {
-      throw malformedEnv(
-        POOL_ENV_VARS[key],
-        "a finite number of at least 0 (seconds)",
-        raw,
-      );
-    }
-    parsed[key] = value;
+    setPoolOption(
+      parsed,
+      key,
+      parsePoolString(key, raw, `environment variable ${name}`),
+    );
   }
-
-  const prepareRaw = env[POOL_ENV_VARS.prepare];
-  if (prepareRaw !== undefined) {
-    const normalized = prepareRaw.trim().toLowerCase();
-    if (normalized === "true" || normalized === "1") {
-      parsed.prepare = true;
-    } else if (normalized === "false" || normalized === "0") {
-      parsed.prepare = false;
-    } else {
-      throw malformedEnv(
-        POOL_ENV_VARS.prepare,
-        "a boolean (true, false, 1 or 0)",
-        prepareRaw,
-      );
-    }
-  }
-
   return parsed;
 }
 
-function malformedEnv(name: string, expectation: string, raw: string): Error {
+function decodeQueryComponent(component: string): string {
+  try {
+    return decodeURIComponent(component.replace(/\+/g, " "));
+  } catch {
+    return component;
+  }
+}
+
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function levenshtein(a: string, b: string): number {
+  const previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = previous[0]!;
+    previous[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const saved = previous[j]!;
+      previous[j] = Math.min(
+        previous[j]! + 1,
+        previous[j - 1]! + 1,
+        diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      diagonal = saved;
+    }
+  }
+  return previous[b.length]!;
+}
+
+function findNearMiss(rawKey: string): NearMissTarget | undefined {
+  const normalized = normalizeKey(rawKey);
+  if (normalized === "") return undefined;
+  for (const target of NEAR_MISS_TARGETS) {
+    if (normalized === target.normalized) return target;
+    if (
+      target.allowTypo &&
+      Math.abs(normalized.length - target.normalized.length) <= 2 &&
+      levenshtein(normalized, target.normalized) <=
+        (target.normalized.length >= 10 ? 2 : 1)
+    ) {
+      return target;
+    }
+  }
+  return undefined;
+}
+
+function nearMissError(rawKey: string, target: NearMissTarget): Error {
+  const unit =
+    target.option === "max"
+      ? "an integer of at least 1"
+      : target.option === "prepare"
+        ? "a boolean (true, false, 1 or 0)"
+        : "seconds";
   return new Error(
-    `Invalid environment variable ${name}: expected ${expectation}, got ${JSON.stringify(raw)}`,
+    `Invalid pool option "${rawKey}" from connection URL: use "${target.spelling}" (${unit}) instead`,
   );
 }
 
-function parseEnvNumber(name: string, raw: string): number {
-  const trimmed = raw.trim();
-  const value = Number(trimmed);
-  if (trimmed === "" || !Number.isFinite(value)) {
-    throw malformedEnv(name, "a finite number", raw);
+interface ParsedConnectionUrl {
+  pool: Partial<PoolOptions>;
+  /** The URL with recognized pool query parameters removed, other keys untouched. */
+  sanitizedUrl: string;
+}
+
+/**
+ * Parse a connection URL's query string ourselves (ADR-0002): Bun documents no
+ * precedence between URL parameters and options-object fields, so pg-mcp owns
+ * the pool keys. Recognized pool keys are parsed and removed from the returned
+ * URL; unrecognized keys stay byte-for-byte in place so Bun still forwards them
+ * to the server as startup parameters; a recognizable wrong-shape pool key is a
+ * hard error.
+ */
+function parseConnectionUrl(url: string): ParsedConnectionUrl {
+  const queryStart = url.indexOf("?");
+  if (queryStart === -1) {
+    return { pool: {}, sanitizedUrl: url };
   }
-  return value;
+  const hashStart = url.indexOf("#", queryStart);
+  const queryEnd = hashStart === -1 ? url.length : hashStart;
+  const base = url.slice(0, queryStart);
+  const query = url.slice(queryStart + 1, queryEnd);
+  const fragment = hashStart === -1 ? "" : url.slice(hashStart);
+
+  const pool: Partial<PoolOptions> = {};
+  const kept: string[] = [];
+  const segments = query === "" ? [] : query.split("&");
+  for (const segment of segments) {
+    const equals = segment.indexOf("=");
+    const rawKey = equals === -1 ? segment : segment.slice(0, equals);
+    const rawValue = equals === -1 ? "" : segment.slice(equals + 1);
+    const key = decodeQueryComponent(rawKey);
+    const option = URL_POOL_KEYS.get(key);
+    if (option !== undefined) {
+      const value = decodeQueryComponent(rawValue);
+      setPoolOption(
+        pool,
+        option,
+        parsePoolString(option, value, `connection URL (key "${key}")`),
+      );
+      continue;
+    }
+    const nearMiss = findNearMiss(key);
+    if (nearMiss) {
+      // Name the canonical spelling for the option it matched.
+      throw nearMissError(key, nearMiss);
+    }
+    kept.push(segment);
+  }
+
+  const sanitizedUrl =
+    base + (kept.length > 0 ? `?${kept.join("&")}` : "") + fragment;
+  return { pool, sanitizedUrl };
+}
+
+/**
+ * Return a connection URL with recognized pool query parameters removed, so
+ * passing it to Bun's SQL client cannot let the URL re-arbitrate precedence
+ * against the options pg-mcp resolved. Non-pool keys are preserved untouched.
+ */
+export function stripPoolQueryParams(url: string): string {
+  return parseConnectionUrl(url).sanitizedUrl;
 }
 
 /**
  * Validate a loaded configuration's pool values across every source that is
- * present, so a bad environment variable fails startup before any query runs.
- * Used by every startup path after loading config.
+ * present, so a bad environment variable or URL parameter fails startup before
+ * any query runs. Used by every startup path after loading config.
  */
 export function validatePoolConfiguration(
   config: { databases: Record<string, PoolConfigSource> } | null,
@@ -175,16 +353,16 @@ export function validatePoolConfiguration(
  * Resolve a database's effective pool options.
  *
  * Precedence, highest first, resolved **per field** so one option can be set
- * without restating its siblings: config `pool` field, then an environment
- * default, then Bun's default. The connection-URL and CLI levels sit above the
- * environment and are added by later tickets.
+ * without restating its siblings: config `pool` field, connection-URL query
+ * parameter, environment default, then Bun's default. The CLI level sits above
+ * the config and is added by a later ticket.
  *
  * Config values are validated by the config schema before they reach here.
- * Environment values arrive as strings and are parsed and validated here; a
- * malformed value throws naming the variable.
+ * URL and environment values arrive as strings and are parsed and validated
+ * here; a malformed value throws naming the key and its source.
  *
- * @param entry The database entry declaring pool options; absent means nothing
- *   was declared and every option falls back to Bun's default.
+ * @param entry The database entry declaring pool options and/or a URL; absent
+ *   means nothing was declared and every option falls back to Bun's default.
  * @param inputs Explicit environment map supplied by the caller.
  */
 export function resolvePool(
@@ -192,10 +370,14 @@ export function resolvePool(
   inputs: PoolInputs = {},
 ): ResolvedPool {
   const pool = entry?.pool;
+  const urlPool = entry?.url ? parseConnectionUrl(entry.url).pool : {};
   const env = parseEnvPool(inputs.env ?? {});
   const pick = <K extends keyof PoolOptions>(key: K) => {
     if (pool?.[key] !== undefined) {
       return { value: pool[key], source: "config" as const };
+    }
+    if (urlPool[key] !== undefined) {
+      return { value: urlPool[key], source: "url" as const };
     }
     if (env[key] !== undefined) {
       return { value: env[key], source: "env" as const };

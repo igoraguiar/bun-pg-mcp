@@ -120,6 +120,22 @@ Each pool option also has a deployment-wide environment-variable default, so a c
 
 These are **defaults, not ceilings**: a per-database `pool` value still wins, and each option resolves independently. An invalid environment value fails startup with an error naming the variable.
 
+### Pool Options in the Connection URL
+
+A connection URL's query string may carry pool options, using **Bun's snake_case spellings** and **seconds** for all durations:
+
+| URL parameter | Option | Unit |
+| --- | --- | --- |
+| `max` | `max` | integer ≥ 1 |
+| `idle_timeout` | `idleTimeout` | seconds |
+| `connection_timeout` | `connectionTimeout` | seconds |
+| `max_lifetime` | `maxLifetime` | seconds |
+| `prepare` | `prepare` | `true`, `false`, `1`, `0` |
+
+Bun also accepts `connect_timeout` as an alias for `connection_timeout`. URL parameters rank **above environment defaults and below the config `pool` block** (`config > URL > env > default`), resolved per option. pg-mcp parses and removes the pool keys itself before handing the URL to Bun; all other query keys (`application_name`, `search_path`, …) are left exactly as written and still reach PostgreSQL as startup parameters.
+
+Spelling is strict: a camelCase or misspelled pool key (`?idleTimeout=20`, `?idle_timout=20`) fails startup with an error naming the correct spelling and its unit. This matters because Bun forwards unrecognized query keys to the PostgreSQL server as startup parameters, so a mis-cased pool option would otherwise be silently misunderstood or refused there rather than locally.
+
 ### Migration from POSTGRES_URL
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".
