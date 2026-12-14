@@ -214,7 +214,12 @@ export class ConfigManager {
     if (!config.databases[name]) {
       throw new Error(`Database name '${name}' not found`);
     }
-    const updated = { ...config.databases[name], ...update };
+    const existing = config.databases[name];
+    const mergedUpdate: Partial<DbEntry> = { ...update };
+    if (update.pool !== undefined) {
+      mergedUpdate.pool = { ...(existing.pool ?? {}), ...update.pool };
+    }
+    const updated = { ...existing, ...mergedUpdate };
     const result = DbEntrySchema.safeParse(updated);
     if (!result.success) {
       throw new Error(

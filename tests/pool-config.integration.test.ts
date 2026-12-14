@@ -118,6 +118,45 @@ describe("pool block in the config file, end to end", () => {
     }
   }, 30000);
 
+  test("pg_db_add with a pool block applies it to the new client immediately", async () => {
+    const tempDir = await fs.mkdtemp("/tmp/pg-mcp-pool-add-e2e-");
+    const configPath = join(tempDir, "config.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ databases: {}, autoReload: false }),
+      "utf8",
+    );
+    const configManager = new ConfigManager(configPath);
+    const pool = new SqlPool();
+
+    try {
+      const added = (await invokeTool(
+        "pg_db_add",
+        { name: "added", url: connectionString, pool: { max: 1 } },
+        { configManager, pool },
+      )) as ToolEnvelope;
+      expect(added.error).toBeUndefined();
+
+      const started = performance.now();
+      const envelopes = (await Promise.all(
+        Array.from({ length: 2 }, () =>
+          invokeTool(
+            "pg_execute_query",
+            { query: "SELECT pg_sleep(1)", database: "added" },
+            { configManager, pool },
+          ),
+        ),
+      )) as ToolEnvelope[];
+      const elapsedMs = performance.now() - started;
+
+      expect(envelopes.map((e) => e.error)).toEqual([undefined, undefined]);
+      expect(elapsedMs).toBeGreaterThanOrEqual(1800);
+    } finally {
+      pool.closeAll();
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   test("accepts the full pool block without breaking queries and applies idleTimeout", async () => {
     // Every pool option set at once, read from a real file through the resolver
     // into Bun's SQL client. `idleTimeout` is observable thanks to ticket 02's

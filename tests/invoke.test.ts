@@ -92,7 +92,25 @@ describe("invokeTool", () => {
     // pg_db_list redacts credentials — assert the leak path is closed.
     expect(JSON.stringify(env)).not.toContain("secret");
     expect(env.result).toEqual([
-      { name: "prod", url: "postgresql://user:***@host/db", ttl: 60000 },
+      {
+        name: "prod",
+        url: "postgresql://user:***@host/db",
+        ttl: 60000,
+        pool: {
+          max: 10,
+          idleTimeout: 0,
+          connectionTimeout: 30,
+          maxLifetime: 0,
+          prepare: true,
+        },
+        poolSources: {
+          max: "default",
+          idleTimeout: "default",
+          connectionTimeout: "default",
+          maxLifetime: "default",
+          prepare: "default",
+        },
+      },
     ]);
   });
 

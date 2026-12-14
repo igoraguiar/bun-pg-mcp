@@ -1,8 +1,12 @@
 import { z, type ZodRawShape } from "zod";
 import type { SQL } from "bun";
-import type { ConfigManager } from "./config";
+import { PoolSchema, type ConfigManager, type DbEntry } from "./config";
 import type { SqlPool } from "./sql-pool";
-import { resolvePool, type PoolCliArgs } from "./pool-config";
+import {
+  resolvePool,
+  validatePoolConfiguration,
+  type PoolCliArgs,
+} from "./pool-config";
 import {
   pgGetServerVersion,
   pgListSchemas,
@@ -313,50 +317,110 @@ handlers.push({
 
 handlers.push({
   name: "pg_db_list",
-  description: "List configured databases",
+  description: "List configured databases with effective pool settings",
   schema: {},
-  handler: async (configManager) => {
+  handler: async (configManager, _pool, _args, poolCli) => {
     const config = await configManager.loadConfig();
     if (!config) throw new Error("Config file not found");
-    return Object.entries(config.databases).map(([name, db]) => ({
-      name,
-      url: redactCredentials(db.url),
-      ttl: db.ttl,
-    }));
+    return Object.entries(config.databases).map(([name, db]) => {
+      const resolved = resolvePool(db, { env: process.env, cli: poolCli });
+      return {
+        name,
+        url: redactCredentials(db.url),
+        ttl: db.ttl,
+        pool: resolved.options,
+        poolSources: resolved.sources,
+      };
+    });
   },
 });
 
 handlers.push({
   name: "pg_db_add",
   description: "Add a new database configuration",
-  schema: { name: z.string(), url: z.string().url(), ttl: z.number({ coerce: true }).optional() },
+  schema: {
+    name: z.string(),
+    url: z.string().url(),
+    ttl: z.number({ coerce: true }).optional(),
+    pool: PoolSchema.optional(),
+  },
   handler: async (configManager, pool, args, poolCli) => {
     const ttl = args.ttl ?? 60000;
-    await configManager.addDatabase(args.name, { url: args.url, ttl });
+    const entry: DbEntry = {
+      url: args.url,
+      ttl,
+      ...(args.pool !== undefined && { pool: args.pool }),
+    };
+    const currentConfig = await configManager.loadConfig();
+    if (!currentConfig) throw new Error("Config file not found");
+    validatePoolConfiguration(
+      {
+        ...currentConfig,
+        databases: { ...currentConfig.databases, [args.name]: entry },
+      },
+      { env: process.env, cli: poolCli },
+    );
+    await configManager.addDatabase(args.name, entry);
     const newConfig = await configManager.loadConfig();
     if (!newConfig) throw new Error("Config file not found");
-    pool.reconcile(newConfig);
-    return { name: args.name, url: redactCredentials(args.url), ttl };
+    pool.reconcile(newConfig, { env: process.env, cli: poolCli });
+    return {
+      name: args.name,
+      url: redactCredentials(args.url),
+      ttl,
+      ...(args.pool !== undefined && { pool: args.pool }),
+    };
   },
 });
 
 handlers.push({
   name: "pg_db_update",
   description: "Update an existing database configuration",
-  schema: { name: z.string(), url: z.string().url().optional(), ttl: z.number().optional() },
+  schema: {
+    name: z.string(),
+    url: z.string().url().optional(),
+    ttl: z.number().optional(),
+    pool: PoolSchema.optional(),
+  },
   handler: async (configManager, pool, args, poolCli) => {
-    const update: Partial<{ url: string; ttl: number }> = {};
+    const existing = await configManager.getConfig(args.name);
+    const currentConfig = await configManager.loadConfig();
+    if (!currentConfig) throw new Error("Config file not found");
+    const update: Partial<DbEntry> = {};
     if (args.url !== undefined) update.url = args.url;
     if (args.ttl !== undefined) update.ttl = args.ttl;
+    if (args.pool !== undefined) update.pool = args.pool;
+    const mergedEntry: DbEntry = {
+      ...existing,
+      ...(args.url !== undefined && { url: args.url }),
+      ...(args.ttl !== undefined && { ttl: args.ttl }),
+      ...(args.pool !== undefined && {
+        pool: { ...(existing.pool ?? {}), ...args.pool },
+      }),
+    };
+    validatePoolConfiguration(
+      {
+        ...currentConfig,
+        databases: { ...currentConfig.databases, [args.name]: mergedEntry },
+      },
+      { env: process.env, cli: poolCli },
+    );
+    const wasConnected = pool.hasClient(existing.url);
     await configManager.updateDatabase(args.name, update);
     pool.evict(args.name);
     const updatedConfig = await configManager.loadConfig();
     if (!updatedConfig) throw new Error("Config file not found");
-    pool.reconcile(updatedConfig);
+    pool.reconcile(updatedConfig, { env: process.env, cli: poolCli });
+    const poolChanged = args.pool !== undefined;
     return {
       name: args.name,
       ...(args.url && { url: redactCredentials(args.url) }),
       ...(args.ttl !== undefined && { ttl: args.ttl }),
+      ...(poolChanged && { pool: mergedEntry.pool }),
+      ...(poolChanged && wasConnected && {
+        notice:
+          "Pool settings were updated in config but are not effective until this database's client is rebuilt (restart the server).",
+      }),
     };
   },
 });
@@ -370,7 +434,7 @@ handlers.push({
     pool.evict(args.name);
     const remConfig = await configManager.loadConfig();
     if (!remConfig) throw new Error("Config file not found");
-    pool.reconcile(remConfig);
+    pool.reconcile(remConfig, { env: process.env, cli: poolCli });
     return { name: args.name };
   },
 });
@@ -379,10 +443,10 @@ handlers.push({
   name: "pg_db_reload",
   description: "Reload database configuration and reconcile SqlPool",
   schema: {},
-  handler: async (configManager, pool) => {
+  handler: async (configManager, pool, _args, poolCli) => {
     const config = await configManager.loadConfig();
     if (!config) throw new Error("Config file not found");
-    pool.reconcile(config);
+    pool.reconcile(config, { env: process.env, cli: poolCli });
     return Object.keys(config.databases);
   },
 });

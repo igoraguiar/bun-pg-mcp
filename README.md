@@ -253,11 +253,11 @@ Tools for managing database configurations and connection pooling.
 
 #### `pg_db_list`
 
-**Description:** List all configured databases with their connection details and TTL settings.
+**Description:** List all configured databases with their connection details, TTL settings, and effective pool settings.
 
 **Parameters:** None
 
-**Returns:** Array of database configurations with redacted credentials
+**Returns:** Array of database configurations with redacted credentials, each including `pool` (the effective value of all five pool options after the full precedence chain resolves) and `poolSources` (where each effective value came from: `cli`, `config`, `url`, `env`, or `default`)
 
 **Example:**
 
@@ -275,12 +275,40 @@ Tools for managing database configurations and connection pooling.
     {
       "name": "default",
       "url": "postgresql://user:***@localhost:5432/myapp",
-      "ttl": 60000
+      "ttl": 60000,
+      "pool": {
+        "max": 20,
+        "idleTimeout": 1800,
+        "connectionTimeout": 30,
+        "maxLifetime": 3600,
+        "prepare": true
+      },
+      "poolSources": {
+        "max": "config",
+        "idleTimeout": "config",
+        "connectionTimeout": "default",
+        "maxLifetime": "config",
+        "prepare": "default"
+      }
     },
     {
       "name": "analytics",
       "url": "postgresql://user:***@analytics-host:5432/analytics",
-      "ttl": 120000
+      "ttl": 120000,
+      "pool": {
+        "max": 10,
+        "idleTimeout": 0,
+        "connectionTimeout": 30,
+        "maxLifetime": 0,
+        "prepare": true
+      },
+      "poolSources": {
+        "max": "default",
+        "idleTimeout": "default",
+        "connectionTimeout": "default",
+        "maxLifetime": "default",
+        "prepare": "default"
+      }
     }
   ]
 }
@@ -295,6 +323,7 @@ Tools for managing database configurations and connection pooling.
 - `name` (string, required): Unique identifier for the database
 - `url` (string, required): PostgreSQL connection URL (must be valid URL format)
 - `ttl` (number, optional): Time-to-live for connections in milliseconds (default: 60000)
+- `pool` (object, optional): Per-database pool options, validated with the same bounds as the config file (`max`, `idleTimeout`, `connectionTimeout`, `maxLifetime`, `prepare`). The new database's client is created immediately with these settings.
 
 **Returns:** Confirmation with the added database configuration (credentials redacted)
 
@@ -306,22 +335,24 @@ Tools for managing database configurations and connection pooling.
   "arguments": {
     "name": "production",
     "url": "postgresql://user:password@prod-host:5432/myapp",
-    "ttl": 30000
+    "ttl": 30000,
+    "pool": { "max": 20, "idleTimeout": 1800 }
   }
 }
 ```
 
 #### `pg_db_update`
 
-**Description:** Update an existing database configuration. You can update the URL, TTL, or both.
+**Description:** Update an existing database configuration. You can update the URL, TTL, pool settings, or any combination.
 
 **Parameters:**
 
 - `name` (string, required): Identifier of the database to update
 - `url` (string, optional): New PostgreSQL connection URL
 - `ttl` (number, optional): New TTL value in milliseconds
+- `pool` (object, optional): Pool options to update, validated with the same bounds as the config file. A partial block is merged into the existing `pool` block.
 
-**Returns:** Confirmation with updated configuration
+**Returns:** Confirmation with updated configuration. When `pool` is supplied for a database whose client is already connected, the response includes a `notice` that the change is not effective until that client is rebuilt (restart the server); the live connection is kept open. A new or not-yet-connected entry's client picks up the new settings immediately.
 
 **Example:**
 
@@ -330,7 +361,8 @@ Tools for managing database configurations and connection pooling.
   "name": "pg_db_update",
   "arguments": {
     "name": "production",
-    "ttl": 45000
+    "ttl": 45000,
+    "pool": { "max": 30 }
   }
 }
 ```

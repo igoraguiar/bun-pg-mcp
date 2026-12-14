@@ -76,6 +76,11 @@ export class SqlPool {
     return client;
   }
 
+  /** Whether a client for this connection URL is currently cached. */
+  hasClient(database: string): boolean {
+    return database in this.pool;
+  }
+
   evict(database: string): void {
     const entry = this.pool[database];
     if (entry) {
