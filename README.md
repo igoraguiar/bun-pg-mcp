@@ -106,6 +106,20 @@ The configuration file follows this JSON schema:
 }
 ```
 
+### Pool Environment Defaults
+
+Each pool option also has a deployment-wide environment-variable default, so a container or service unit can tune pooling without editing the config file:
+
+| Environment variable | Option | Unit |
+| --- | --- | --- |
+| `PG_MCP_POOL_MAX` | `max` | integer ≥ 1 |
+| `PG_MCP_POOL_IDLE_TIMEOUT` | `idleTimeout` | seconds |
+| `PG_MCP_POOL_CONNECTION_TIMEOUT` | `connectionTimeout` | seconds |
+| `PG_MCP_POOL_MAX_LIFETIME` | `maxLifetime` | seconds |
+| `PG_MCP_POOL_PREPARE` | `prepare` | `true`, `false`, `1`, `0` |
+
+These are **defaults, not ceilings**: a per-database `pool` value still wins, and each option resolves independently. An invalid environment value fails startup with an error naming the variable.
+
 ### Migration from POSTGRES_URL
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".

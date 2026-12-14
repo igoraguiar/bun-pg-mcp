@@ -177,6 +177,19 @@ describe("buildCore", () => {
     await expect(buildTrackedCore()).rejects.toThrow(/defaultDatabase/);
   });
 
+  it("fails startup naming a malformed pool environment variable", async () => {
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+    });
+    process.env.PG_MCP_POOL_MAX = "nonsense";
+    try {
+      await expect(buildTrackedCore()).rejects.toThrow(/PG_MCP_POOL_MAX/);
+    } finally {
+      delete process.env.PG_MCP_POOL_MAX;
+    }
+  });
+
   it("logs the mode and the fixed database on startup", async () => {
     await writeConfig({
       databases: { mydb: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },

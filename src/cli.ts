@@ -3,6 +3,7 @@ import { SqlPool } from "./sql-pool.js";
 import { invokeTool } from "./invoke.js";
 import { buildConfigManager, confirmFixedDatabase } from "./bootstrap.js";
 import { resolveMode, type ModeCliArgs } from "./mode.js";
+import { validatePoolConfiguration } from "./pool-config.js";
 
 function coerceValue(value: string): any {
 	if (value === "true") return true;
@@ -159,6 +160,7 @@ export async function runTool(
 	const configManager = buildConfigManager(cli.databaseUrl);
 	const pool = new SqlPool();
 	const config = await configManager.loadConfig();
+	validatePoolConfiguration(config, { env: process.env });
 	const mode = resolveMode(cli, process.env, config);
 	if (mode.singleDatabase) {
 		// A database argument is meaningless when the server serves exactly one

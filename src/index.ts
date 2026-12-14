@@ -13,6 +13,7 @@ import { buildCore, buildConfigManager, confirmFixedDatabase, installGracefulShu
 import { resolveMode } from "./mode";
 import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
+import { validatePoolConfiguration } from "./pool-config";
 
 function printSkill() {
   const bunPgMcpFile =
@@ -337,6 +338,7 @@ if (Bun.main === import.meta.path) {
     // fixed database's in-memory config is shared when --database-url is used.
     const configManager = buildConfigManager(args.databaseUrl);
     const config = await configManager.loadConfig();
+    validatePoolConfiguration(config, { env: process.env });
     const mode = resolveMode(
       { singleDatabase: args.singleDatabase, databaseUrl: args.databaseUrl },
       process.env,

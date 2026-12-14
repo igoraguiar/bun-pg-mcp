@@ -1,6 +1,7 @@
 import { ConfigManager, type Config } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
 import { resolveMode, type ModeCliArgs, type ResolvedMode } from "./mode.js";
+import { validatePoolConfiguration } from "./pool-config.js";
 
 /**
  * Core dependency pair shared by every long-lived server mode. Constructed once
@@ -41,6 +42,7 @@ export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
   // config, so the config file is neither read nor written.
   const configManager = buildConfigManager(cli.databaseUrl);
   const config = await configManager.loadConfig();
+  validatePoolConfiguration(config, { env: process.env });
   const mode = resolveMode(cli, process.env, config);
 
   if (mode.singleDatabase) {

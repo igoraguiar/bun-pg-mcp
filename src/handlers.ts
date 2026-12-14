@@ -83,7 +83,7 @@ export async function clientForDatabase(
   name: string
 ): Promise<SQL> {
   const entry = await configManager.getConfig(name);
-  return pool.get(entry.url, resolvePool(entry).options);
+  return pool.get(entry.url, resolvePool(entry, { env: process.env }).options);
 }
 
 export type ToolHandler = {

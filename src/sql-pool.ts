@@ -1,7 +1,7 @@
 // SqlPool class for managing Bun SQL clients
 import { SQL } from "bun";
 import type { Config } from "./config";
-import { resolvePool, type PoolOptions } from "./pool-config";
+import { resolvePool, type PoolInputs, type PoolOptions } from "./pool-config";
 
 interface PoolEntry {
   client: SQL;
@@ -83,7 +83,10 @@ export class SqlPool {
    * existing client — reconciling deliberately never rebuilds a client that may
    * have queries in flight.
    */
-  reconcile(newConfig: Config): void {
+  reconcile(
+    newConfig: Config,
+    inputs: PoolInputs = { env: process.env },
+  ): void {
     const entries = Object.values(newConfig.databases || {});
     const currentDatabases = Object.keys(this.pool);
     const newUrls = entries.map((db) => db.url);
@@ -98,7 +101,7 @@ export class SqlPool {
     // no-ops, preserving the one-client-per-URL invariant.
     for (const entry of entries) {
       if (!this.pool[entry.url]) {
-        this.get(entry.url, resolvePool(entry).options);
+        this.get(entry.url, resolvePool(entry, inputs).options);
       }
     }
   }
