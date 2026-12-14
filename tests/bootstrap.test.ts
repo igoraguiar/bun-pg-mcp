@@ -237,6 +237,25 @@ describe("buildCore", () => {
     expect(core.poolCli).toEqual({ max: "4", prepare: "false" });
   });
 
+  it("fails startup when two entries sharing a URL have conflicting pool settings", async () => {
+    await writeConfig({
+      databases: {
+        primary: {
+          url: "postgresql://u:***@localhost:5432/shared",
+          ttl: 60000,
+          pool: { max: 2 },
+        },
+        replica: {
+          url: "postgresql://u:***@localhost:5432/shared",
+          ttl: 60000,
+          pool: { max: 4 },
+        },
+      },
+      autoReload: false,
+    });
+    await expect(buildTrackedCore()).rejects.toThrow(/primary.*replica/);
+  });
+
   it("logs the mode and the fixed database on startup", async () => {
     await writeConfig({
       databases: { mydb: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },

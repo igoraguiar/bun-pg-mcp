@@ -1,5 +1,9 @@
 import { describe, it, expect } from "bun:test";
-import { resolvePool, stripPoolQueryParams } from "../src/pool-config";
+import {
+  resolvePool,
+  stripPoolQueryParams,
+  validatePoolConfiguration,
+} from "../src/pool-config";
 
 /**
  * The pure resolver is the feature's primary seam (spec, Testing Decisions):
@@ -664,5 +668,152 @@ describe("resolvePool — CLI pool flags", () => {
     expect(() =>
       resolvePool({ pool: { max: 2 } }, { cli: { max: "abc" } }),
     ).toThrow(/--pool-max/);
+  });
+});
+
+
+describe("resolvePool — config file validation", () => {
+  it.each([
+    ["max", 0],
+    ["max", -1],
+    ["max", 1.5],
+    ["max", Number.NaN],
+    ["max", Number.POSITIVE_INFINITY],
+    ["max", "4"],
+    ["idleTimeout", -1],
+    ["idleTimeout", Number.NaN],
+    ["idleTimeout", Number.POSITIVE_INFINITY],
+    ["idleTimeout", "5"],
+    ["connectionTimeout", -1],
+    ["connectionTimeout", Number.NaN],
+    ["connectionTimeout", "5"],
+    ["maxLifetime", -1],
+    ["maxLifetime", Number.NaN],
+    ["maxLifetime", "5"],
+    ["prepare", "false"],
+    ["prepare", 0],
+  ] as const)(
+    "rejects invalid config %s=%p naming the option and config file",
+    (key, value) => {
+      expect(() =>
+        resolvePool({ pool: { [key]: value } as never }),
+      ).toThrow(
+        new RegExp(`"${key}".*config file|config file.*"${key}"`),
+      );
+    },
+  );
+});
+
+describe("validatePoolConfiguration — duplicate URLs", () => {
+  const url = "postgresql://u:p@localhost:5432/shared";
+
+  it("accepts two entries sharing a URL with identical resolved pool settings", () => {
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            a: { url, pool: { max: 2, prepare: false } },
+            b: { url, pool: { max: 2, prepare: false } },
+          },
+        },
+        { env: {} },
+      ),
+    ).not.toThrow();
+  });
+
+  it("accepts aliases that resolve to the same settings from different sources", () => {
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            a: { url, pool: { max: 2 } },
+            b: { url },
+          },
+        },
+        { env: { PG_MCP_POOL_MAX: "2" } },
+      ),
+    ).not.toThrow();
+  });
+
+  it("allows different URLs to have different pool settings", () => {
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            a: { url, pool: { max: 2 } },
+            b: {
+              url: "postgresql://u:p@localhost:5432/other",
+              pool: { max: 4 },
+            },
+          },
+        },
+        { env: {} },
+      ),
+    ).not.toThrow();
+  });
+
+  it("rejects two entries sharing a URL with conflicting options, naming both entries and the option", () => {
+    try {
+      validatePoolConfiguration(
+        {
+          databases: {
+            primary: { url, pool: { max: 2 } },
+            replica: { url, pool: { max: 4 } },
+          },
+        },
+        { env: {} },
+      );
+      throw new Error("expected duplicate URL conflict to throw");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      expect(message).toContain("primary");
+      expect(message).toContain("replica");
+      expect(message).toContain("max");
+    }
+  });
+
+  it("rejects conflicts between an environment default and one entry's config value", () => {
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            tuned: { url, pool: { max: 2 } },
+            inherited: { url },
+          },
+        },
+        { env: { PG_MCP_POOL_MAX: "4" } },
+      ),
+    ).toThrow(/tuned.*inherited|inherited.*tuned/);
+  });
+
+  it("rejects conflicts on any option, including boolean prepare", () => {
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            a: { url, pool: { prepare: true } },
+            b: { url, pool: { prepare: false } },
+          },
+        },
+        { env: {} },
+      ),
+    ).toThrow(/prepare/);
+  });
+
+  it("rejects conflicts arising from URL parameters vs config on a shared URL", () => {
+    // Both entries carry the exact same URL; one overrides via config, the
+    // other inherits the URL value.
+    const sharedWithParam = `${url}?idle_timeout=30`;
+    expect(() =>
+      validatePoolConfiguration(
+        {
+          databases: {
+            a: { url: sharedWithParam, pool: { idleTimeout: 10 } },
+            b: { url: sharedWithParam },
+          },
+        },
+        { env: {} },
+      ),
+    ).toThrow(/idleTimeout/);
   });
 });

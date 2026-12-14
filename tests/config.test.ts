@@ -747,3 +747,38 @@ describe("config.ts", () => {
     );
   });
 });
+
+
+describe("config file pool validation errors", () => {
+  it("names the option and the config file as the source", async () => {
+    const tempDir = await fs.mkdtemp("/tmp/pg-mcp-test-");
+    const configPath = join(tempDir, "config.json");
+    try {
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          databases: {
+            broken: {
+              url: "postgresql://u:p@localhost:5432/db",
+              ttl: 60000,
+              pool: { max: 0 },
+            },
+          },
+          autoReload: false,
+        }),
+        "utf8",
+      );
+      const manager = new ConfigManager(configPath);
+      try {
+        await manager.loadConfig();
+        throw new Error("expected config validation to fail");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        expect(message).toMatch(/config file/i);
+        expect(message).toContain("max");
+      }
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});

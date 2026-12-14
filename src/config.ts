@@ -3,6 +3,15 @@ import path from "path";
 import { z } from "zod";
 import * as fsSync from "fs";
 
+function formatConfigIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+      return `${path}: ${issue.message}`;
+    })
+    .join("; ");
+}
+
 export function resolveConfigPath(customPath?: string): string {
   if (customPath) {
     return customPath;
@@ -112,7 +121,8 @@ export class ConfigManager {
       const result = ConfigSchema.safeParse(parsed);
       if (!result.success) {
         throw new Error(
-          "Invalid config: " + JSON.stringify(result.error.issues)
+          "Invalid config: config file values are invalid: " +
+            formatConfigIssues(result.error)
         );
       }
       return result.data;
@@ -156,7 +166,10 @@ export class ConfigManager {
     // Validate before saving
     const result = ConfigSchema.safeParse(config);
     if (!result.success) {
-      throw new Error("Invalid config: " + JSON.stringify(result.error.issues));
+      throw new Error(
+        "Invalid config: config file values are invalid: " +
+          formatConfigIssues(result.error)
+      );
     }
     const tmpPath = this.getConfigPath() + ".tmp";
     try {
@@ -182,7 +195,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(dbConfig);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     config.databases[name] = result.data;
@@ -204,8 +218,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(updated);
     if (!result.success) {
       throw new Error(
-        "Invalid updated database config: " +
-          JSON.stringify(result.error.issues)
+        "Invalid updated database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     config.databases[name] = result.data;
@@ -252,7 +266,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(db);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     return result.data;
@@ -270,7 +285,8 @@ export class ConfigManager {
       const result = DbEntrySchema.safeParse(db);
       if (!result.success) {
         throw new Error(
-          "Invalid database config: " + JSON.stringify(result.error.issues)
+          "Invalid database config in config file: " +
+            formatConfigIssues(result.error)
         );
       }
       return result.data;
@@ -289,7 +305,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(db);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     return result.data;

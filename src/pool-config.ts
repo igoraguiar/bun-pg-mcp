@@ -158,13 +158,17 @@ function expectedValue(key: keyof PoolOptions): string {
   return "a finite number of at least 0 (seconds)";
 }
 
+function renderRaw(raw: unknown): string {
+  return typeof raw === "string" ? JSON.stringify(raw) : String(raw);
+}
+
 function malformedOption(
   key: keyof PoolOptions,
   source: string,
-  raw: string,
+  raw: unknown,
 ): Error {
   return new Error(
-    `Invalid pool option "${key}" from ${source}: expected ${expectedValue(key)}, got ${JSON.stringify(raw)}`,
+    `Invalid pool option "${key}" from ${source}: expected ${expectedValue(key)}, got ${renderRaw(raw)}`,
   );
 }
 
@@ -193,6 +197,37 @@ function parsePoolString<K extends keyof PoolOptions>(
   }
   if (value < 0) throw malformedOption(key, source, raw);
   return value as PoolValueMap[K];
+}
+
+/** Validate the config-file layer with the same bounds as every string source. */
+function parseConfigPool(pool: PoolOptions | undefined): Partial<PoolOptions> {
+  const parsed: Partial<PoolOptions> = {};
+  if (!pool) return parsed;
+  for (const key of Object.keys(DEFAULT_OPTIONS) as (keyof PoolOptions)[]) {
+    const value = pool[key];
+    if (value === undefined) continue;
+    if (key === "prepare") {
+      if (typeof value !== "boolean") {
+        throw malformedOption(key, "config file", value);
+      }
+      parsed.prepare = value;
+      continue;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw malformedOption(key, "config file", value);
+    }
+    if (key === "max") {
+      if (!Number.isInteger(value) || value < 1) {
+        throw malformedOption(key, "config file", value);
+      }
+      parsed.max = value;
+      continue;
+    }
+    if (value < 0) throw malformedOption(key, "config file", value);
+    const durationKey = key as "idleTimeout" | "connectionTimeout" | "maxLifetime";
+    parsed[durationKey] = value;
+  }
+  return parsed;
 }
 
 function setPoolOption(
@@ -377,8 +412,38 @@ export function validatePoolConfiguration(
   parseEnvPool(inputs.env ?? {});
   parseCliPool(inputs.cli ?? {});
   if (!config) return;
-  for (const entry of Object.values(config.databases)) {
-    resolvePool(entry, inputs);
+
+  // Resolve every entry once, then enforce the one-client-per-URL invariant:
+  // entries sharing a URL must agree on all resolved pool settings, or one
+  // entry's settings would silently win (ADR-0002).
+  const seenByUrl = new Map<
+    string,
+    { name: string; resolved: ResolvedPool }
+  >();
+  for (const [name, entry] of Object.entries(config.databases)) {
+    const resolved = resolvePool(entry, inputs);
+    if (entry.url === undefined) continue;
+    const previous = seenByUrl.get(entry.url);
+    if (!previous) {
+      seenByUrl.set(entry.url, { name, resolved });
+      continue;
+    }
+    const conflicts = (
+      Object.keys(resolved.options) as (keyof PoolOptions)[]
+    ).filter(
+      (key) => previous.resolved.options[key] !== resolved.options[key],
+    );
+    if (conflicts.length > 0) {
+      const detail = conflicts
+        .map(
+          (key) =>
+            `option "${key}" resolves to ${renderRaw(previous.resolved.options[key])} for "${previous.name}" and ${renderRaw(resolved.options[key])} for "${name}"`,
+        )
+        .join("; ");
+      throw new Error(
+        `Conflicting pool settings for entries sharing a connection URL: ${detail}`,
+      );
+    }
   }
 }
 
@@ -401,7 +466,7 @@ export function resolvePool(
   entry: PoolConfigSource | null | undefined,
   inputs: PoolInputs = {},
 ): ResolvedPool {
-  const pool = entry?.pool;
+  const pool = parseConfigPool(entry?.pool);
   const urlPool = entry?.url ? parseConnectionUrl(entry.url).pool : {};
   const env = parseEnvPool(inputs.env ?? {});
   const cli = parseCliPool(inputs.cli ?? {});

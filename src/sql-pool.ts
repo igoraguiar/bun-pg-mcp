@@ -1,7 +1,13 @@
 // SqlPool class for managing Bun SQL clients
 import { SQL } from "bun";
 import type { Config } from "./config";
-import { resolvePool, stripPoolQueryParams, type PoolInputs, type PoolOptions } from "./pool-config";
+import {
+  resolvePool,
+  stripPoolQueryParams,
+  validatePoolConfiguration,
+  type PoolInputs,
+  type PoolOptions,
+} from "./pool-config";
 
 interface PoolEntry {
   client: SQL;
@@ -89,6 +95,9 @@ export class SqlPool {
     newConfig: Config,
     inputs: PoolInputs = { env: process.env },
   ): void {
+    // Validate every entry (including same-URL agreement) before mutating the
+    // pool, so a bad reload never partially reconciles.
+    validatePoolConfiguration(newConfig, inputs);
     const entries = Object.values(newConfig.databases || {});
     const currentDatabases = Object.keys(this.pool);
     const newUrls = entries.map((db) => db.url);

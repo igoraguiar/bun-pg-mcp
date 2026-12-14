@@ -150,6 +150,12 @@ Every mode accepts `--pool-*` flags, which sit at the **top** of the precedence 
 
 Flags take effect in every mode, including `--database-url` runtime usage with no config file. Invalid values fail startup naming the flag. Like all CLI flags, pool flags are visible in process arguments (`ps`).
 
+### Pool Validation and Shared URLs
+
+Every pool value is validated under the same bounds wherever it comes from — config file, CLI flag, URL parameter, or environment variable: `max` is an integer at least 1, the three durations are finite numbers at least 0 (seconds), and `prepare` is a boolean. An invalid value fails startup with an error naming the option and its source (for example the config file path and key, `PG_MCP_POOL_MAX`, the URL key, or `--pool-max`); pg-mcp never warns and falls back to a default.
+
+Because clients are cached per connection URL, two database entries that share the exact same URL must resolve to identical pool settings. Identical resolved settings are accepted (the aliasing case); any conflicting option fails startup and names both entries and the conflicting option. Conflicting resolved settings are detected per option, so a config value for one entry that disagrees with an environment default inherited by another entry is caught too.
+
 ### Migration from POSTGRES_URL
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".
