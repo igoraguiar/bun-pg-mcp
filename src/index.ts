@@ -38,13 +38,29 @@ Config schema:
   "databases": {
     "name": {
       "url": "postgresql://user:password@host:port/db",
-      "ttl": 60000
+      "ttl": 60000,
+      "pool": {
+        "max": 10,
+        "idleTimeout": 0,
+        "connectionTimeout": 30,
+        "maxLifetime": 0,
+        "prepare": true
+      }
     }
   },
   "autoReload": true,
   "defaultDatabase": "name",
   "singleDatabase": false
 }
+
+Pool options resolve independently in this order: CLI flag (--pool-max,
+--pool-idle-timeout, --pool-connection-timeout, --pool-max-lifetime,
+--pool-prepare) > config pool block > URL query parameters (snake_case:
+max, idle_timeout, connection_timeout/connect_timeout, max_lifetime,
+prepare; seconds) > PG_MCP_POOL_* environment variables > Bun defaults.
+All pool durations are seconds (ttl is milliseconds and is not applied to
+the pool). Invalid or conflicting same-URL settings fail startup naming the
+source; pool changes require a restart for already-connected databases.
 
 If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created and named as defaultDatabase.
 

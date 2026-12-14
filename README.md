@@ -79,6 +79,8 @@ The configuration file follows this JSON schema:
       - `connectionTimeout`: Seconds to wait when establishing a connection (default 30)
       - `maxLifetime`: Maximum lifetime of a connection in seconds; `0` means no maximum (default 0)
       - `prepare`: Whether Bun automatically creates prepared statements (boolean, default true)
+
+      Each option resolves **independently** through the precedence chain **CLI flag > config `pool` field > connection-URL query parameter > environment variable > Bun's default**. Setting one option at a higher level never suppresses a sibling option's value from a lower level, and the environment is a default rather than a ceiling: a per-database config value can exceed it.
 - `autoReload`: Enable automatic configuration reloading when the file changes (default: false)
 - `defaultDatabase`: Name of the database used when no `database` argument is given; also the required fixed database in single-database mode
 - `singleDatabase`: Enable single-database mode (default: false)
@@ -106,6 +108,10 @@ The configuration file follows this JSON schema:
 }
 ```
 
+In this example `ttl` is in **milliseconds** (`60000` = 60 s), while every duration inside `pool` is in **seconds** (`idleTimeout: 1800` = 30 min, `maxLifetime: 3600` = 1 h). The two units coexist in one entry deliberately; `ttl` is the legacy field and is not used for pool idle cleanup — use `pool.idleTimeout` for that.
+
+Pool settings are resolved when a database's client is created. **Changes to pool settings take effect on restart**: pg-mcp never rebuilds a connected client on config reload (so in-flight queries are not dropped), and `pg_db_update` says so when pool settings change on an already-connected database. `pg_db_list` shows the effective values after the full precedence chain resolves.
+
 ### Pool Environment Defaults
 
 Each pool option also has a deployment-wide environment-variable default, so a container or service unit can tune pooling without editing the config file:
@@ -132,9 +138,11 @@ A connection URL's query string may carry pool options, using **Bun's snake_case
 | `max_lifetime` | `maxLifetime` | seconds |
 | `prepare` | `prepare` | `true`, `false`, `1`, `0` |
 
+Example: `postgresql://user:password@localhost:5432/myapp?max=4&idle_timeout=20` resolves to `max: 4` and `idleTimeout: 20` (seconds). If the same entry also sets `pool.max` in the config file, the config value wins for `max` while the URL's `idle_timeout` still supplies `idleTimeout`.
+
 Bun also accepts `connect_timeout` as an alias for `connection_timeout`. URL parameters rank **above environment defaults and below the config `pool` block** (`config > URL > env > default`), resolved per option. pg-mcp parses and removes the pool keys itself before handing the URL to Bun; all other query keys (`application_name`, `search_path`, …) are left exactly as written and still reach PostgreSQL as startup parameters.
 
-Spelling is strict: a camelCase or misspelled pool key (`?idleTimeout=20`, `?idle_timout=20`) fails startup with an error naming the correct spelling and its unit. This matters because Bun forwards unrecognized query keys to the PostgreSQL server as startup parameters, so a mis-cased pool option would otherwise be silently misunderstood or refused there rather than locally.
+Spelling is strict: a camelCase or misspelled pool key (`?idleTimeout=20`, `?idle_timout=20`) fails startup with an error naming the correct spelling and its unit (seconds for durations). This matters because Bun forwards unrecognized query keys to the PostgreSQL server as startup parameters rather than rejecting them locally — without pg-mcp's check, a mis-cased pool key would be sent to the server and silently misunderstood or refused there.
 
 ### Pool CLI Flags
 
@@ -723,13 +731,15 @@ When multiple databases are configured, always specify which one to use:
 
 ## Connection Pooling
 
-pg-mcp uses a lazy connection pool to manage database connections efficiently:
+pg-mcp caches one Bun `SQL` client per connection URL; each client owns Bun's connection pool and is configured from the resolved `pool` options:
 
-- Connections are created on-demand when a tool is called
-- Connections are tracked with last-used timestamps
-- Idle connections are automatically closed based on their TTL
-- An idle reaper runs periodically to clean up stale connections
-- Pool is automatically reconciled when configuration changes
+- `max` caps concurrent connections (default 10); callers beyond the cap queue for an available connection
+- `idleTimeout` closes a connection that has been idle for this many seconds; `0` (the default) keeps connections open. It does not limit how long a caller waits for a connection when the pool is busy
+- `connectionTimeout` bounds connection establishment (default 30 seconds); `maxLifetime` recycles a connection after this many seconds (`0` means no maximum)
+- `prepare` controls Bun's automatic prepared statements (default `true`)
+- All durations are in **seconds**, unlike the legacy `ttl` entry field (milliseconds), which is accepted for compatibility but not applied to Bun's pool
+- Pool options resolve per field through `CLI flag > config pool > URL parameter > env var > Bun default` and are applied when the client is created; changing them requires a restart for an already-connected database. A new or not-yet-connected database's client picks up its settings immediately
+- Config auto-reload reconciles the set of databases (adding/removing clients), but deliberately does not rebuild an existing client whose pool settings changed; `pg_db_update` reports the restart requirement and `pg_db_list` shows effective values
 
 ## Auto-Reload
 
