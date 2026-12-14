@@ -605,4 +605,53 @@ describe("config.ts", () => {
       );
     });
   });
+
+  describe("pool configuration", () => {
+    const url = "postgresql://user:pass@localhost:5432/testdb";
+
+    it("should load a database entry that declares a pool block", async () => {
+      await configManager.saveConfig({
+        databases: {
+          testdb: { url, ttl: 60000, pool: { max: 4 } },
+        },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toEqual({ max: 4 });
+    });
+
+    it("should treat the pool block and its fields as optional", async () => {
+      await configManager.saveConfig({
+        databases: { testdb: { url, ttl: 60000 } },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toBeUndefined();
+    });
+
+    it.each([
+      ["zero", 0],
+      ["negative", -1],
+      ["fractional", 2.5],
+      ["non-numeric", "four"],
+      ["wrong type", { max: 4 }],
+    ])("should reject a pool maximum that is %s", async (_label, max) => {
+      await fs.writeFile(
+        TEST_CONFIG_PATH,
+        JSON.stringify({
+          databases: { testdb: { url, ttl: 60000, pool: { max } } },
+          autoReload: false,
+        }),
+        "utf8"
+      );
+
+      await expect(configManager.loadConfig()).rejects.toThrow(
+        /pool.*max|max.*pool/
+      );
+    });
+  });
 });

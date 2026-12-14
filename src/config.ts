@@ -18,9 +18,27 @@ export function resolveConfigPath(customPath?: string): string {
   return configPath;
 }
 
+/**
+ * Per-database connection-pool options (ADR-0002). Every field is optional and
+ * each one resolves independently, so setting a single option never requires
+ * restating its siblings.
+ *
+ * Durations in this block are **seconds** — Bun's own unit — which deliberately
+ * differs from `ttl`'s milliseconds; the divergence is documented rather than
+ * papered over, and `ttl` stays as it is (separate ticket).
+ *
+ * Only `max` lands here; the remaining Bun options follow once the resolver and
+ * construction path are proven.
+ */
+export const PoolSchema = z.object({
+  /** Maximum number of concurrent connections to this database. */
+  max: z.number().int().min(1).optional(),
+});
+
 export const DbEntrySchema = z.object({
   url: z.string(),
   ttl: z.number().min(0).default(60000),
+  pool: PoolSchema.optional(),
 });
 
 export type DbEntry = z.infer<typeof DbEntrySchema>;

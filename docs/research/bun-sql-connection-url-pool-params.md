@@ -72,7 +72,8 @@ These describe different behaviors (a wait-for-connection timeout vs. idle-conne
 The docs' "Connection Pooling" section supports the idle-close reading — *"Bun starts the pool
 … again after every connection has closed, for example at `idleTimeout`"* — so the type-def
 comment looks suspect. **Verify empirically before relying on `idle_timeout` for idle eviction.**
-This does not affect `max`, which is unambiguous.
+This does not affect `max`, which is unambiguous. *(Answered — see
+[§7 Answer](#answer-idletimeout-closes-idle-connections-verified-against-a-live-postgresql).)*
 
 Sources: `node_modules/bun-types/sql.d.ts`; <https://bun.com/docs/runtime/sql#connection-pooling>
 
@@ -108,3 +109,66 @@ relying on an override order.
 - **URL params can still be supported for free** (Bun parses them) as a per-URL escape hatch,
   but pg-mcp should decide the precedence against its own setting (§6) and document the
   snake_case/seconds rules to avoid the §3 footgun.
+
+## Answer: `idleTimeout` closes idle connections (verified against a live PostgreSQL)
+
+**Question.** §4's contradiction: does `idleTimeout` close idle connections after N seconds (Bun's
+docs), or bound how long a caller waits for a connection to become available (Bun's shipped type
+declarations)?
+
+**Date.** 2026-12-14 · **Runtime.** Bun 1.4.4 (`38afee6c8`) · **Server.** `postgres:16-alpine`,
+started by this repo's own testcontainers harness.
+
+**Method.** Throwaway scripts against a live PostgreSQL — not shipped code, not part of the test
+suite. Backends were attributed to the client under test by tagging its connection URL with
+`?application_name=…` (Bun forwards unrecognized URL keys to the server as startup parameters, §3),
+and a separate sampling client — itself pinned to `max: 1` so it cannot inflate a count — polled
+`pg_stat_activity` every ~500 ms. Two properties of Bun's client shaped the design and are worth
+keeping: **an un-awaited pooled query does not start executing**, so the sampler has to run
+concurrently with the workload rather than before it; and the sampler's own backend must be
+excluded from the count.
+
+### Observation — hypothesis A (idle eviction)
+
+A client at `max: 2` ran one query and then issued nothing further, while its backends were counted:
+
+| `idleTimeout` | backends over ~6 s of idling |
+| --- | --- |
+| `2` | `2 2 2 2 0 0 0 0 0 0` — closed between 1503 ms and 2004 ms |
+| `0` | `2 2 2 2 2 2 2 2 2 2` — never closed |
+| unset (default `0`) | `2 2 2 2 2 2 2 2 2 2 2 2 2 2` — never closed across 6.5 s |
+
+Reproduced: `idleTimeout: 2` closed at 2004 ms and again at 2005 ms on a second run.
+
+### Observation — hypothesis B (bounding the wait)
+
+A client at `max: 1` held its only connection with `pg_sleep(4)` while a second caller asked for a
+connection:
+
+| `idleTimeout` | outcome for the waiting caller |
+| --- | --- |
+| `1` | **succeeded after 4121 ms** — queued the holder's full duration, not cut off at 1 s |
+| unset | succeeded after 4110 ms |
+
+The backend count never exceeded 1 in either run, so the pool queued correctly; the value simply did
+not bound the wait.
+
+### Conclusion
+
+**Bun's documentation is correct and its shipped type declaration is wrong.** `idleTimeout` is an
+idle-connection eviction delay in **seconds**; `0` (the default) keeps connections open indefinitely.
+It does **not** bound how long a caller waits for a connection from an exhausted pool — that wait was
+observed to be unbounded here, and nothing in this experiment establishes what *does* bound it
+(`connectionTimeout` is documented as bounding connection *establishment*, which is a different
+moment).
+
+The `@default 0` in the type declaration agrees with the docs; only the prose describing the
+behavior disagrees.
+
+### Documentation may safely say
+
+> `idleTimeout` — close a connection that has been idle for this many seconds. `0` (the default) keeps
+> connections open. It does not limit how long a caller waits for a connection when the pool is busy.
+
+Anything stronger — for example a claim about what bounds a caller's wait on an exhausted pool — is
+**not** supported by this experiment and must not be documented.

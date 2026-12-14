@@ -1,6 +1,8 @@
 import { z, type ZodRawShape } from "zod";
+import type { SQL } from "bun";
 import type { ConfigManager } from "./config";
 import type { SqlPool } from "./sql-pool";
+import { resolvePool } from "./pool-config";
 import {
   pgGetServerVersion,
   pgListSchemas,
@@ -67,6 +69,23 @@ async function resolveDatabaseName(
 
 type HandlerFn = (configManager: ConfigManager, pool: SqlPool, args: any) => Promise<any>;
 
+/**
+ * Resolve a configured database to its live client: load the entry, resolve its
+ * pool options through the pure resolver, and hand both to the pool.
+ *
+ * Every tool handler and prompt reaches the database through here, so there is
+ * exactly one path from a config entry to a SQL client and the configured pool
+ * options cannot be forgotten at a call site.
+ */
+export async function clientForDatabase(
+  configManager: ConfigManager,
+  pool: SqlPool,
+  name: string
+): Promise<SQL> {
+  const entry = await configManager.getConfig(name);
+  return pool.get(entry.url, resolvePool(entry).options);
+}
+
 export type ToolHandler = {
   name: string;
   description: string;
@@ -97,8 +116,7 @@ handlers.push({
   schema: { database: z.string().optional() },
   handler: async (configManager, pool, args) => {
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return pgGetServerVersion(client);
   },
 });
@@ -120,8 +138,7 @@ handlers.push({
   schema: { database: z.string().optional() },
   handler: async (configManager, pool, args) => {
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return pgListSchemas(client);
   },
 });
@@ -134,8 +151,7 @@ handlers.push({
     const schema = args.schema ?? "public";
     if (!schema) throw new Error("Schema is required");
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return pgListTables(client, schema);
   },
 });
@@ -149,8 +165,7 @@ handlers.push({
     const table = args.table;
     if (!schema || !table) throw new Error("Schema and table are required");
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     const columns = await pgListTableColumns(client, table, schema);
     const foreignKeys = await pgListTableForeignKeys(client, table, schema);
     const referencedBy = await pgListTableReferencedBy(client, table, schema);
@@ -191,8 +206,7 @@ handlers.push({
     const table = args.table;
     if (!schema || !table) throw new Error("Schema and table are required");
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
 
     const [columns, foreignKeysEnhanced, referencedBy, owner, primaryKey, uniqueConstraints, checkConstraints, excludeConstraints, triggers] = await Promise.all([
       pgListTableColumns(client, table, schema),
@@ -257,8 +271,7 @@ handlers.push({
   handler: async (configManager, pool, args) => {
     const schema = args.schema ?? undefined;
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return pgListTriggerFunctions(client, schema);
   },
 });
@@ -272,8 +285,7 @@ handlers.push({
     const func = args.function;
     if (!func) throw new Error("Function name is required");
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return pgDescribeFunction(client, func, schema);
   },
 });
@@ -285,8 +297,7 @@ handlers.push({
   handler: async (configManager, pool, args) => {
     if (!args.query) throw new Error("Query is required");
     const name = await resolveDatabaseName(configManager, args.database);
-    const { url } = await configManager.getConfig(name);
-    const client = pool.get(url);
+    const client = await clientForDatabase(configManager, pool, name);
     return executeReadOnlyQuery(client, args.query);
   },
 });

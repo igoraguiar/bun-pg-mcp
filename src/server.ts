@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ConfigManager } from "./config";
 import { SqlPool } from "./sql-pool";
+import { clientForDatabase } from "./handlers";
 import { deriveToolCatalog, type ResolvedMode } from "./mode";
 import { pgListTables } from "./db/helpers";
 
@@ -136,7 +137,7 @@ export function createMcpServer({
           tables?.split(",").map((table) => table.trim()) ??
           (
             await pgListTables(
-              pool.get((await configManager.getConfig(name)).url),
+              await clientForDatabase(configManager, pool, name),
               schema
             )
           ).map((table) => table.table_name);
