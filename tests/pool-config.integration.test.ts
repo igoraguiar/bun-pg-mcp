@@ -88,6 +88,36 @@ describe("pool block in the config file, end to end", () => {
     }
   }, 30000);
 
+  test("applies a CLI pool flag to a runtime connection string with no config file", async () => {
+    // The fixed database is presented via an in-memory config exactly as
+    // --database-url does; the pool flag is injected as the resolver's CLI layer.
+    const configManager = ConfigManager.forFixedDatabase({
+      databases: { default: { url: connectionString, ttl: 60000 } },
+      autoReload: false,
+      defaultDatabase: "default",
+    });
+    const pool = new SqlPool();
+
+    try {
+      const started = performance.now();
+      const envelopes = (await Promise.all(
+        Array.from({ length: 2 }, () =>
+          invokeTool(
+            "pg_execute_query",
+            { query: "SELECT pg_sleep(1)" },
+            { configManager, pool, poolCli: { max: "1" } },
+          ),
+        ),
+      )) as ToolEnvelope[];
+      const elapsedMs = performance.now() - started;
+
+      expect(envelopes.map((e) => e.error)).toEqual([undefined, undefined]);
+      expect(elapsedMs).toBeGreaterThanOrEqual(1800);
+    } finally {
+      pool.closeAll();
+    }
+  }, 30000);
+
   test("accepts the full pool block without breaking queries and applies idleTimeout", async () => {
     // Every pool option set at once, read from a real file through the resolver
     // into Bun's SQL client. `idleTimeout` is observable thanks to ticket 02's

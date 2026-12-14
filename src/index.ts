@@ -13,7 +13,7 @@ import { buildCore, buildConfigManager, confirmFixedDatabase, installGracefulShu
 import { resolveMode } from "./mode";
 import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
-import { validatePoolConfiguration } from "./pool-config";
+import { validatePoolConfiguration, type PoolCliArgs } from "./pool-config";
 
 function printSkill() {
   const bunPgMcpFile =
@@ -86,6 +86,13 @@ Flags:
 --format, -f        Output format, only json supported
 --verbose, -v       Print debug info to stderr
 --skill             Print this skill documentation to stdout
+
+Pool flags (highest precedence for pool options, applied in every mode; visible in process arguments via ps):
+--pool-max <n>                  Maximum concurrent connections (integer >= 1)
+--pool-idle-timeout <seconds>   Close connections idle this many seconds
+--pool-connection-timeout <seconds>  Seconds to wait when establishing a connection
+--pool-max-lifetime <seconds>   Maximum connection lifetime in seconds (0 = no maximum)
+--pool-prepare <bool>           Prepared statements: true, false, 1 or 0
 
 ## Help
 ${bunPgMcpFile} --mode cli --help
@@ -195,6 +202,12 @@ Flags:
   --single-database      Enable single-database mode (serve exactly one fixed database)
   --database-url <url>   Runtime fixed database; implies single-database mode and wins
                          over every other declaration. Runtime-only, never persisted.
+  --pool-max <n>         Maximum concurrent connections (overrides config, URL and env;
+                         visible in process arguments via ps)
+  --pool-idle-timeout <seconds>        Close connections idle this many seconds
+  --pool-connection-timeout <seconds>  Seconds to wait when establishing a connection
+  --pool-max-lifetime <seconds>        Maximum connection lifetime in seconds
+  --pool-prepare <bool>  Prepared statements: true, false, 1 or 0
   --version              Print version and exit
   --help, -h [tool]      Print this help, or help for a specific CLI tool
 
@@ -261,6 +274,7 @@ if (Bun.main === import.meta.path) {
     const core = await buildCore({
       singleDatabase: args.singleDatabase,
       databaseUrl: args.databaseUrl,
+      pool: args.pool,
     });
     installGracefulShutdown(() => core.pool.closeAll());
     const server = createMcpServer({ version, ...core });
@@ -271,10 +285,18 @@ if (Bun.main === import.meta.path) {
     const core = await buildCore({
       singleDatabase: args.singleDatabase,
       databaseUrl: args.databaseUrl,
+      pool: args.pool,
     });
     installGracefulShutdown(() => core.pool.closeAll());
     const token = args.apiToken ?? process.env.PG_MCP_API_TOKEN;
-    const app = createRestApp({ configManager: core.configManager, pool: core.pool, token, version, mode: core.mode });
+    const app = createRestApp({
+      configManager: core.configManager,
+      pool: core.pool,
+      token,
+      version,
+      mode: core.mode,
+      poolCli: core.poolCli,
+    });
     const bind = resolveBindHost(args.restHost || undefined, Boolean(token));
     if (bind.warning) console.error(bind.warning);
     const port = Number(args.restPort || "3839");
@@ -321,6 +343,7 @@ if (Bun.main === import.meta.path) {
       const result = await runTool(parsed.tool, parsed.args, parsed.verbose, {
         singleDatabase: args.singleDatabase,
         databaseUrl: args.databaseUrl,
+        pool: args.pool,
       });
       console.log(JSON.stringify(result, null, 2));
     } catch (err) {
@@ -338,7 +361,7 @@ if (Bun.main === import.meta.path) {
     // fixed database's in-memory config is shared when --database-url is used.
     const configManager = buildConfigManager(args.databaseUrl);
     const config = await configManager.loadConfig();
-    validatePoolConfiguration(config, { env: process.env });
+    validatePoolConfiguration(config, { env: process.env, cli: args.pool });
     const mode = resolveMode(
       { singleDatabase: args.singleDatabase, databaseUrl: args.databaseUrl },
       process.env,
@@ -387,8 +410,8 @@ if (Bun.main === import.meta.path) {
         // process-wide mode; the fixed database's in-memory config is shared
         // only when --database-url supplied it.
         const server = mode.fixedDatabaseUrl
-          ? createMcpServer({ configManager, mode })
-          : createMcpServer({ mode });
+          ? createMcpServer({ configManager, mode, poolCli: args.pool })
+          : createMcpServer({ mode, poolCli: args.pool });
         // Connect to the MCP server
         await server.connect(transport);
       } else {

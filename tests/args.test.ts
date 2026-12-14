@@ -147,3 +147,50 @@ describe("parseMainArgs", () => {
     expect(args.databaseUrl).toBe(url);
   });
 });
+
+
+describe("parseMainArgs — pool flags", () => {
+  test("defaults pool flags to an empty object", () => {
+    expect(parseMainArgs([]).pool).toEqual({});
+  });
+
+  test("parses every pool flag as a raw string input for the resolver", () => {
+    const args = parseMainArgs([
+      "--pool-max",
+      "4",
+      "--pool-idle-timeout",
+      "15",
+      "--pool-connection-timeout",
+      "5",
+      "--pool-max-lifetime",
+      "3600",
+      "--pool-prepare",
+      "false",
+    ]);
+
+    expect(args.pool).toEqual({
+      max: "4",
+      idleTimeout: "15",
+      connectionTimeout: "5",
+      maxLifetime: "3600",
+      prepare: "false",
+    });
+  });
+
+  test("pool flags coexist with existing flags", () => {
+    const args = parseMainArgs([
+      "--mode",
+      "rest",
+      "--pool-max",
+      "8",
+      "--single-database",
+      "--rest-port",
+      "5678",
+    ]);
+
+    expect(args.mode).toBe("rest");
+    expect(args.singleDatabase).toBe(true);
+    expect(args.restPort).toBe("5678");
+    expect(args.pool).toEqual({ max: "8" });
+  });
+});

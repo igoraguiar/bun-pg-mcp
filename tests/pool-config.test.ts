@@ -521,3 +521,148 @@ describe("resolvePool — connection URL pool parameters", () => {
     expect(stripPoolQueryParams(base)).toBe(base);
   });
 });
+
+
+describe("resolvePool — CLI pool flags", () => {
+  it.each([
+    ["max", "4", 4],
+    ["idleTimeout", "15", 15],
+    ["connectionTimeout", "5", 5],
+    ["maxLifetime", "3600", 3600],
+  ] as const)(
+    "uses %s from the CLI and reports cli as its source",
+    (key, raw, expected) => {
+      const resolved = resolvePool({}, { cli: { [key]: raw } });
+
+      expect(resolved.options[key]).toBe(expected);
+      expect(resolved.sources[key]).toBe("cli");
+    },
+  );
+
+  it("uses prepare from the CLI as a boolean", () => {
+    const resolved = resolvePool({}, { cli: { prepare: "false" } });
+
+    expect(resolved.options.prepare).toBe(false);
+    expect(resolved.sources.prepare).toBe("cli");
+  });
+
+  it.each([
+    [
+      "max",
+      "4",
+      {
+        entry: { url: "postgresql://u:p@host/db?max=3", pool: { max: 2 } },
+        env: { PG_MCP_POOL_MAX: "1" },
+      },
+    ],
+    [
+      "idleTimeout",
+      "4",
+      {
+        entry: {
+          url: "postgresql://u:p@host/db?idle_timeout=3",
+          pool: { idleTimeout: 2 },
+        },
+        env: { PG_MCP_POOL_IDLE_TIMEOUT: "1" },
+      },
+    ],
+    [
+      "connectionTimeout",
+      "4",
+      {
+        entry: {
+          url: "postgresql://u:p@host/db?connection_timeout=3",
+          pool: { connectionTimeout: 2 },
+        },
+        env: { PG_MCP_POOL_CONNECTION_TIMEOUT: "1" },
+      },
+    ],
+    [
+      "maxLifetime",
+      "4",
+      {
+        entry: {
+          url: "postgresql://u:p@host/db?max_lifetime=3",
+          pool: { maxLifetime: 2 },
+        },
+        env: { PG_MCP_POOL_MAX_LIFETIME: "1" },
+      },
+    ],
+    [
+      "prepare",
+      "false",
+      {
+        entry: {
+          url: "postgresql://u:p@host/db?prepare=true",
+          pool: { prepare: true },
+        },
+        env: { PG_MCP_POOL_PREPARE: "true" },
+      },
+    ],
+  ] as const)(
+    "flag %s beats config, URL and environment for its option",
+    (key, raw, sources) => {
+      const resolved = resolvePool(sources.entry, {
+        env: sources.env,
+        cli: { [key]: raw },
+      });
+
+      expect(resolved.options[key]).toBe(key === "prepare" ? false : 4);
+      expect(resolved.sources[key]).toBe("cli");
+    },
+  );
+
+  it("resolves the full chain per field, CLI at the top", () => {
+    const resolved = resolvePool(
+      {
+        url: "postgresql://u:p@host/db?idle_timeout=20&max_lifetime=900",
+        pool: { max: 2 },
+      },
+      {
+        env: {
+          PG_MCP_POOL_IDLE_TIMEOUT: "10",
+          PG_MCP_POOL_PREPARE: "false",
+        },
+        cli: { max: "6", idleTimeout: "30" },
+      },
+    );
+
+    expect(resolved.options).toEqual({
+      max: 6,
+      idleTimeout: 30,
+      connectionTimeout: 30,
+      maxLifetime: 900,
+      prepare: false,
+    });
+    expect(resolved.sources).toEqual({
+      max: "cli",
+      idleTimeout: "cli",
+      connectionTimeout: "default",
+      maxLifetime: "url",
+      prepare: "env",
+    });
+  });
+
+  it.each([
+    ["max", "abc", "--pool-max"],
+    ["max", "0", "--pool-max"],
+    ["idleTimeout", "abc", "--pool-idle-timeout"],
+    ["idleTimeout", "-1", "--pool-idle-timeout"],
+    ["connectionTimeout", "abc", "--pool-connection-timeout"],
+    ["connectionTimeout", "-1", "--pool-connection-timeout"],
+    ["maxLifetime", "abc", "--pool-max-lifetime"],
+    ["maxLifetime", "-1", "--pool-max-lifetime"],
+    ["prepare", "maybe", "--pool-prepare"],
+  ] as const)(
+    "rejects malformed CLI %s=%j naming the flag %s",
+    (key, raw, flag) => {
+      expect(() => resolvePool({}, { cli: { [key]: raw } })).toThrow(flag);
+    },
+  );
+
+  it("rejects malformed CLI values even when a config value overrides them", () => {
+    expect(() =>
+      resolvePool({ pool: { max: 2 } }, { cli: { max: "abc" } }),
+    ).toThrow(/--pool-max/);
+  });
+});

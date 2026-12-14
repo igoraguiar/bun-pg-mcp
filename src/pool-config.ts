@@ -43,17 +43,25 @@ export interface PoolConfigSource {
   pool?: PoolOptions;
 }
 
+/** Raw string values of the `--pool-*` CLI flags, as parsed from argv. */
+export interface PoolCliArgs {
+  max?: string;
+  idleTimeout?: string;
+  connectionTimeout?: string;
+  maxLifetime?: string;
+  prepare?: string;
+}
+
 /** Explicit resolution inputs supplied by a caller, never read from globals. */
 export interface PoolInputs {
   /** Environment map (usually `process.env`), supplying deployment defaults. */
   env?: Readonly<Record<string, string | undefined>>;
+  /** CLI pool flag values, the highest-precedence source. */
+  cli?: PoolCliArgs;
 }
 
-/**
- * Where an effective pool value came from. The CLI level is added by a later
- * ticket and slots into the same vocabulary.
- */
-export type PoolSource = "config" | "url" | "env" | "default";
+/** Where an effective pool value came from. */
+export type PoolSource = "config" | "cli" | "url" | "env" | "default";
 
 type PoolValueMap = {
   max: number;
@@ -70,6 +78,15 @@ export const POOL_ENV_VARS: Readonly<Record<keyof PoolOptions, string>> = {
   connectionTimeout: "PG_MCP_POOL_CONNECTION_TIMEOUT",
   maxLifetime: "PG_MCP_POOL_MAX_LIFETIME",
   prepare: "PG_MCP_POOL_PREPARE",
+};
+
+/** CLI flag name (without leading `--`) for each pool option. */
+export const POOL_CLI_FLAGS: Readonly<Record<keyof PoolOptions, string>> = {
+  max: "pool-max",
+  idleTimeout: "pool-idle-timeout",
+  connectionTimeout: "pool-connection-timeout",
+  maxLifetime: "pool-max-lifetime",
+  prepare: "pool-prepare",
 };
 
 /** Accepted connection-URL query keys (Bun's snake_case spellings). */
@@ -208,6 +225,21 @@ function parseEnvPool(
   return parsed;
 }
 
+/** Parse the CLI layer, validating every flag value that is present. */
+function parseCliPool(cli: PoolCliArgs): Partial<PoolOptions> {
+  const parsed: Partial<PoolOptions> = {};
+  for (const key of Object.keys(POOL_CLI_FLAGS) as (keyof PoolOptions)[]) {
+    const raw = cli[key];
+    if (raw === undefined) continue;
+    setPoolOption(
+      parsed,
+      key,
+      parsePoolString(key, raw, `command-line flag --${POOL_CLI_FLAGS[key]}`),
+    );
+  }
+  return parsed;
+}
+
 function decodeQueryComponent(component: string): string {
   try {
     return decodeURIComponent(component.replace(/\+/g, " "));
@@ -334,15 +366,16 @@ export function stripPoolQueryParams(url: string): string {
 
 /**
  * Validate a loaded configuration's pool values across every source that is
- * present, so a bad environment variable or URL parameter fails startup before
- * any query runs. Used by every startup path after loading config.
+ * present, so a bad environment variable, CLI flag or URL parameter fails
+ * startup before any query runs. Used by every startup path after loading config.
  */
 export function validatePoolConfiguration(
   config: { databases: Record<string, PoolConfigSource> } | null,
   inputs: PoolInputs = {},
 ): void {
-  // Validate the environment layer even when no database is configured.
+  // Validate the environment and CLI layers even when no database is configured.
   parseEnvPool(inputs.env ?? {});
+  parseCliPool(inputs.cli ?? {});
   if (!config) return;
   for (const entry of Object.values(config.databases)) {
     resolvePool(entry, inputs);
@@ -353,17 +386,16 @@ export function validatePoolConfiguration(
  * Resolve a database's effective pool options.
  *
  * Precedence, highest first, resolved **per field** so one option can be set
- * without restating its siblings: config `pool` field, connection-URL query
- * parameter, environment default, then Bun's default. The CLI level sits above
- * the config and is added by a later ticket.
+ * without restating its siblings: CLI flag, config `pool` field, connection-URL
+ * query parameter, environment default, then Bun's default.
  *
  * Config values are validated by the config schema before they reach here.
- * URL and environment values arrive as strings and are parsed and validated
- * here; a malformed value throws naming the key and its source.
+ * CLI, URL and environment values arrive as strings and are parsed and
+ * validated here; a malformed value throws naming the key and its source.
  *
  * @param entry The database entry declaring pool options and/or a URL; absent
  *   means nothing was declared and every option falls back to Bun's default.
- * @param inputs Explicit environment map supplied by the caller.
+ * @param inputs Explicit CLI flags and environment map supplied by the caller.
  */
 export function resolvePool(
   entry: PoolConfigSource | null | undefined,
@@ -372,7 +404,11 @@ export function resolvePool(
   const pool = entry?.pool;
   const urlPool = entry?.url ? parseConnectionUrl(entry.url).pool : {};
   const env = parseEnvPool(inputs.env ?? {});
+  const cli = parseCliPool(inputs.cli ?? {});
   const pick = <K extends keyof PoolOptions>(key: K) => {
+    if (cli[key] !== undefined) {
+      return { value: cli[key], source: "cli" as const };
+    }
     if (pool?.[key] !== undefined) {
       return { value: pool[key], source: "config" as const };
     }

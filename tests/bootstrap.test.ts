@@ -4,6 +4,7 @@ import { ConfigManager } from "../src/config.js";
 import type { Config } from "../src/config.js";
 import { SqlPool } from "../src/sql-pool.js";
 import type { ModeCliArgs } from "../src/mode.js";
+import type { PoolCliArgs } from "../src/pool-config.js";
 import { promises as fs } from "fs";
 import { join } from "path";
 
@@ -69,7 +70,9 @@ describe("buildCore", () => {
     }
   });
 
-  async function buildTrackedCore(cli: ModeCliArgs = {}) {
+  async function buildTrackedCore(
+    cli: ModeCliArgs & { pool?: PoolCliArgs } = {},
+  ) {
     const core = await buildCore(cli);
     builtCores.push(core);
     return core;
@@ -216,6 +219,22 @@ describe("buildCore", () => {
     await expect(buildTrackedCore()).rejects.toThrow(
       /idle_timeout.*seconds/,
     );
+  });
+
+  it("fails startup naming an invalid pool flag", async () => {
+    await writeConfig({
+      databases: { default: { url: "postgresql://u:***@localhost:5432/db", ttl: 60000 } },
+      autoReload: false,
+    });
+    await expect(
+      buildTrackedCore({ pool: { max: "nonsense" } }),
+    ).rejects.toThrow(/--pool-max/);
+  });
+
+  it("exposes the parsed pool flags on the built core", async () => {
+    await writeConfig({ databases: {}, autoReload: false });
+    const core = await buildTrackedCore({ pool: { max: "4", prepare: "false" } });
+    expect(core.poolCli).toEqual({ max: "4", prepare: "false" });
   });
 
   it("logs the mode and the fixed database on startup", async () => {

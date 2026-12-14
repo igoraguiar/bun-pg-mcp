@@ -3,6 +3,7 @@ import type { ConfigManager } from "./config.js";
 import type { SqlPool } from "./sql-pool.js";
 import { getHandler } from "./handlers.js";
 import { deriveToolCatalog, type ResolvedMode } from "./mode.js";
+import type { PoolCliArgs } from "./pool-config.js";
 
 /**
  * Dependencies required to execute a registered tool. Injected by each transport
@@ -19,6 +20,8 @@ export interface InvocationDeps {
    * mode off (the full static registry).
    */
   mode?: ResolvedMode;
+  /** Raw `--pool-*` flag values, resolved as the CLI pool layer. */
+  poolCli?: PoolCliArgs;
 }
 
 /**
@@ -106,7 +109,12 @@ export async function invokeTool(
 
   const start = performance.now();
   try {
-    const result = await handler.handler(deps.configManager, deps.pool, args);
+    const result = await handler.handler(
+      deps.configManager,
+      deps.pool,
+      args,
+      deps.poolCli,
+    );
     return {
       tool: toolName,
       durationMs: Math.round(performance.now() - start),

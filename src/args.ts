@@ -1,4 +1,5 @@
 import { parseArgs } from "util";
+import { POOL_CLI_FLAGS, type PoolCliArgs } from "./pool-config";
 
 export type Mode = "stdio" | "cli" | "http" | "rest";
 
@@ -17,6 +18,8 @@ export type MainArgs = {
    * mode and wins over every other declaration; runtime-only, never persisted.
    */
   databaseUrl?: string;
+  /** Raw `--pool-*` flag values, fed to the pool resolver as the CLI layer. */
+  pool: PoolCliArgs;
   help: boolean;
   helpTool?: string;
 };
@@ -24,10 +27,11 @@ export type MainArgs = {
 /**
  * Parse top-level CLI arguments for pg-mcp.
  * Mode, the http/rest host+port and api-token flags, version, single-database,
- * database-url and help are parsed here. All other flags are left for the
- * CLI-specific parser.
+ * database-url, the pool flags and help are parsed here. All other flags are
+ * left for the CLI-specific parser.
  */
 export function parseMainArgs(argv: string[]): MainArgs {
+  const poolFlagNames = Object.values(POOL_CLI_FLAGS);
   const knownFlags = new Set([
     '--mode',
     '--http-host',
@@ -38,6 +42,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     '--version',
     '--single-database',
     '--database-url',
+    ...poolFlagNames.map((flag) => `--${flag}`),
   ]);
   // Boolean flags take no value, so the next argv entry must not be consumed
   // as one — a stray non-flag entry after them would otherwise be pulled into
@@ -106,6 +111,9 @@ export function parseMainArgs(argv: string[]): MainArgs {
       "database-url": {
         type: "string",
       },
+      ...Object.fromEntries(
+        poolFlagNames.map((flag) => [flag, { type: "string" }]),
+      ),
     },
     strict: false,
     allowPositionals: false,
@@ -113,6 +121,12 @@ export function parseMainArgs(argv: string[]): MainArgs {
 
   const mode = (values.mode as string) as Mode;
   const restHost = String(values["rest-host"] ?? "");
+  const rawValues = values as Record<string, unknown>;
+  const pool: PoolCliArgs = {};
+  for (const key of Object.keys(POOL_CLI_FLAGS) as (keyof PoolCliArgs)[]) {
+    const raw = rawValues[POOL_CLI_FLAGS[key]];
+    if (raw !== undefined) pool[key] = String(raw);
+  }
   const apiToken = values["api-token"] as string | undefined;
   return {
     mode,
@@ -124,6 +138,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     version: Boolean(values.version),
     singleDatabase: Boolean(values["single-database"]),
     databaseUrl: (values["database-url"] as string | undefined) || undefined,
+    pool,
     help,
     helpTool,
   };

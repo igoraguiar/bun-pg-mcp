@@ -5,6 +5,7 @@ import { SqlPool } from "./sql-pool";
 import { clientForDatabase } from "./handlers";
 import { deriveToolCatalog, type ResolvedMode } from "./mode";
 import { pgListTables } from "./db/helpers";
+import type { PoolCliArgs } from "./pool-config";
 
 async function textResult(data: any): Promise<CallToolResult> {
   data = await Promise.resolve(data);
@@ -69,6 +70,8 @@ interface McpServerOptions {
   version?: string;
   /** Resolved mode; defaults to multi-database (mode off). */
   mode?: ResolvedMode;
+  /** Raw `--pool-*` flag values, threaded to resolver calls and reconciliation. */
+  poolCli?: PoolCliArgs;
 }
 
 /**
@@ -83,11 +86,12 @@ export function createMcpServer({
   configManager = new ConfigManager(),
   version = "unknown",
   mode = { singleDatabase: false },
+  poolCli,
 }: McpServerOptions = {}) {
   if (!mode.singleDatabase) {
     configManager.startWatching((newConfig) => {
       try {
-        pool.reconcile(newConfig);
+        pool.reconcile(newConfig, { env: process.env, cli: poolCli });
       } catch (error) {
         console.error("Auto-reload error: Failed to reconcile SqlPool", error);
       }
@@ -108,7 +112,7 @@ export function createMcpServer({
       h.schema,
       async (args) => {
         try {
-          const result = await h.handler(configManager, pool, args);
+          const result = await h.handler(configManager, pool, args, poolCli);
           return textResult(result);
         } catch (error) {
           return textResult({
@@ -137,7 +141,7 @@ export function createMcpServer({
           tables?.split(",").map((table) => table.trim()) ??
           (
             await pgListTables(
-              await clientForDatabase(configManager, pool, name),
+              await clientForDatabase(configManager, pool, name, poolCli),
               schema
             )
           ).map((table) => table.table_name);

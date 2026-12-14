@@ -3,7 +3,11 @@ import { SqlPool } from "./sql-pool.js";
 import { invokeTool } from "./invoke.js";
 import { buildConfigManager, confirmFixedDatabase } from "./bootstrap.js";
 import { resolveMode, type ModeCliArgs } from "./mode.js";
-import { validatePoolConfiguration } from "./pool-config.js";
+import { POOL_CLI_FLAGS, validatePoolConfiguration, type PoolCliArgs } from "./pool-config.js";
+
+const POOL_FLAG_TOKENS = new Set(
+	Object.values(POOL_CLI_FLAGS).map((flag) => `--${flag}`),
+);
 
 function coerceValue(value: string): any {
 	if (value === "true") return true;
@@ -28,6 +32,13 @@ export function parseCliArgs(argv: string[]) {
 		if (!token) continue;
 		if (token === "--mode" || token === "-m") {
 			i++;
+			continue;
+		}
+		if (POOL_FLAG_TOKENS.has(token)) {
+			const next = argv[i + 1];
+			if (next && !next.startsWith("--")) {
+				i++;
+			}
 			continue;
 		}
 		if (token === "--tool" || token === "-t") {
@@ -155,12 +166,12 @@ export async function runTool(
 	toolName: string,
 	args: Record<string, unknown>,
 	_verbose = false,
-	cli: ModeCliArgs = {},
+	cli: ModeCliArgs & { pool?: PoolCliArgs } = {},
 ) {
 	const configManager = buildConfigManager(cli.databaseUrl);
 	const pool = new SqlPool();
 	const config = await configManager.loadConfig();
-	validatePoolConfiguration(config, { env: process.env });
+	validatePoolConfiguration(config, { env: process.env, cli: cli.pool });
 	const mode = resolveMode(cli, process.env, config);
 	if (mode.singleDatabase) {
 		// A database argument is meaningless when the server serves exactly one
@@ -173,5 +184,10 @@ export async function runTool(
 		// Fail loudly on a misconfigured lockdown and name the fixed database.
 		confirmFixedDatabase(mode, config);
 	}
-	return invokeTool(toolName, args, { configManager, pool, mode });
+	return invokeTool(toolName, args, {
+		configManager,
+		pool,
+		mode,
+		poolCli: cli.pool,
+	});
 }

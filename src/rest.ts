@@ -6,6 +6,7 @@ import { deriveToolCatalog } from "./mode.js";
 import type { ResolvedMode } from "./mode.js";
 import type { ConfigManager } from "./config.js";
 import type { SqlPool } from "./sql-pool.js";
+import type { PoolCliArgs } from "./pool-config.js";
 
 /** Default maximum accepted JSON request body size (1 MiB). */
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
@@ -53,6 +54,8 @@ export interface RestDeps {
   timeoutMs?: number;
   /** Sink for the one structured log entry per request; defaults to stderr ({@linkcode writeRequestLog}). */
   logRequest?: (entry: RequestLogEntry) => void;
+  /** Raw `--pool-*` flag values, threaded to every tool invocation. */
+  poolCli?: PoolCliArgs;
 }
 
 const LOOPBACK_HOSTS = new Set(["", "localhost", "127.0.0.1", "::1"]);

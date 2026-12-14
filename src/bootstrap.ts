@@ -1,7 +1,7 @@
 import { ConfigManager, type Config } from "./config.js";
 import { SqlPool } from "./sql-pool.js";
 import { resolveMode, type ModeCliArgs, type ResolvedMode } from "./mode.js";
-import { validatePoolConfiguration } from "./pool-config.js";
+import { validatePoolConfiguration, type PoolCliArgs } from "./pool-config.js";
 
 /**
  * Core dependency pair shared by every long-lived server mode. Constructed once
@@ -16,6 +16,8 @@ export interface ServerCore {
    * both follow it, so a running server cannot change mode mid-session.
    */
   mode: ResolvedMode;
+  /** Raw `--pool-*` flag values, threaded to every resolver call site. */
+  poolCli: PoolCliArgs;
 }
 
 /**
@@ -34,30 +36,33 @@ export interface ServerCore {
  *   the environment variable and config sources are read from the process and
  *   the loaded config.
  */
-export async function buildCore(cli: ModeCliArgs = {}): Promise<ServerCore> {
+export async function buildCore(
+  cli: ModeCliArgs & { pool?: PoolCliArgs } = {},
+): Promise<ServerCore> {
   const pool = new SqlPool();
+  const poolCli = cli.pool ?? {};
 
   // --database-url is validated up front so a typo fails at startup rather than
   // at the first query. The fixed database is presented through an in-memory
   // config, so the config file is neither read nor written.
   const configManager = buildConfigManager(cli.databaseUrl);
   const config = await configManager.loadConfig();
-  validatePoolConfiguration(config, { env: process.env });
+  validatePoolConfiguration(config, { env: process.env, cli: poolCli });
   const mode = resolveMode(cli, process.env, config);
 
   if (mode.singleDatabase) {
     confirmFixedDatabase(mode, config);
-    return { configManager, pool, mode };
+    return { configManager, pool, mode, poolCli };
   }
 
   configManager.startWatching((newConfig) => {
     try {
-      pool.reconcile(newConfig);
+      pool.reconcile(newConfig, { env: process.env, cli: poolCli });
     } catch (error) {
       console.error("Auto-reload error: Failed to reconcile SqlPool", error);
     }
   });
-  return { configManager, pool, mode };
+  return { configManager, pool, mode, poolCli };
 }
 
 /**

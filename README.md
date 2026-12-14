@@ -136,6 +136,20 @@ Bun also accepts `connect_timeout` as an alias for `connection_timeout`. URL par
 
 Spelling is strict: a camelCase or misspelled pool key (`?idleTimeout=20`, `?idle_timout=20`) fails startup with an error naming the correct spelling and its unit. This matters because Bun forwards unrecognized query keys to the PostgreSQL server as startup parameters, so a mis-cased pool option would otherwise be silently misunderstood or refused there rather than locally.
 
+### Pool CLI Flags
+
+Every mode accepts `--pool-*` flags, which sit at the **top** of the precedence chain and override the config file, URL parameters, and environment variables per option:
+
+| CLI flag | Option | Unit |
+| --- | --- | --- |
+| `--pool-max <n>` | `max` | integer ≥ 1 |
+| `--pool-idle-timeout <seconds>` | `idleTimeout` | seconds |
+| `--pool-connection-timeout <seconds>` | `connectionTimeout` | seconds |
+| `--pool-max-lifetime <seconds>` | `maxLifetime` | seconds |
+| `--pool-prepare <bool>` | `prepare` | `true`, `false`, `1`, `0` |
+
+Flags take effect in every mode, including `--database-url` runtime usage with no config file. Invalid values fail startup naming the flag. Like all CLI flags, pool flags are visible in process arguments (`ps`).
+
 ### Migration from POSTGRES_URL
 
 If no configuration file exists but the `POSTGRES_URL` environment variable is set, pg-mcp will automatically create a default configuration with a single database entry named "default".
