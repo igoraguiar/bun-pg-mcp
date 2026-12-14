@@ -26,13 +26,18 @@ export function resolveConfigPath(customPath?: string): string {
  * Durations in this block are **seconds** — Bun's own unit — which deliberately
  * differs from `ttl`'s milliseconds; the divergence is documented rather than
  * papered over, and `ttl` stays as it is (separate ticket).
- *
- * Only `max` lands here; the remaining Bun options follow once the resolver and
- * construction path are proven.
  */
 export const PoolSchema = z.object({
   /** Maximum number of concurrent connections to this database. */
   max: z.number().int().min(1).optional(),
+  /** Seconds an idle connection is kept open; 0 keeps them open. */
+  idleTimeout: z.number().finite().min(0).optional(),
+  /** Seconds to wait when establishing a connection. */
+  connectionTimeout: z.number().finite().min(0).optional(),
+  /** Seconds a connection may live; 0 means no maximum. */
+  maxLifetime: z.number().finite().min(0).optional(),
+  /** Whether Bun automatically creates prepared statements. */
+  prepare: z.boolean().optional(),
 });
 
 export const DbEntrySchema = z.object({

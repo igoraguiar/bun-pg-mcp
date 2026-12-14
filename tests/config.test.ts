@@ -653,5 +653,97 @@ describe("config.ts", () => {
         /pool.*max|max.*pool/
       );
     });
+
+    it("should load every pool option when all are declared", async () => {
+      await configManager.saveConfig({
+        databases: {
+          testdb: {
+            url,
+            ttl: 60000,
+            pool: {
+              max: 4,
+              idleTimeout: 0,
+              connectionTimeout: 5,
+              maxLifetime: 3600,
+              prepare: false,
+            },
+          },
+        },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toEqual({
+        max: 4,
+        idleTimeout: 0,
+        connectionTimeout: 5,
+        maxLifetime: 3600,
+        prepare: false,
+      });
+    });
+
+    it.each(["idleTimeout", "connectionTimeout", "maxLifetime"] as const)(
+      "should accept zero for %s, meaning no limit where Bun says so",
+      async (key) => {
+        await configManager.saveConfig({
+          databases: {
+            testdb: { url, ttl: 60000, pool: { [key]: 0 } },
+          },
+          autoReload: false,
+        });
+
+        const loaded = await configManager.loadConfig();
+
+        expect(loaded?.databases.testdb?.pool?.[key]).toBe(0);
+      }
+    );
+
+    it.each([
+      ["idleTimeout", -1],
+      ["idleTimeout", "five"],
+      ["idleTimeout", true],
+      ["connectionTimeout", -1],
+      ["connectionTimeout", "five"],
+      ["connectionTimeout", true],
+      ["maxLifetime", -1],
+      ["maxLifetime", "five"],
+      ["maxLifetime", true],
+      ["prepare", "false"],
+      ["prepare", 1],
+      ["prepare", null],
+    ])(
+      "should reject a pool %s that is %p, naming the key",
+      async (key, value) => {
+        await fs.writeFile(
+          TEST_CONFIG_PATH,
+          JSON.stringify({
+            databases: { testdb: { url, ttl: 60000, pool: { [key]: value } } },
+            autoReload: false,
+          }),
+          "utf8"
+        );
+
+        await expect(configManager.loadConfig()).rejects.toThrow(key);
+      }
+    );
+
+    it.each([
+      ["idleTimeout", Infinity],
+      ["connectionTimeout", Infinity],
+      ["maxLifetime", Infinity],
+    ] as const)(
+      "should reject a non-finite %s",
+      async (key, value) => {
+        await expect(
+          configManager.saveConfig({
+            databases: {
+              testdb: { url, ttl: 60000, pool: { [key]: value } },
+            },
+            autoReload: false,
+          })
+        ).rejects.toThrow(key);
+      }
+    );
   });
 });

@@ -14,11 +14,25 @@
  * Pool options pg-mcp resolves and hands to Bun's SQL client.
  *
  * Field names are camelCase, matching Bun's options object and the config file's
- * existing style; only the connection-URL form is snake_case.
+ * existing style; only the connection-URL form is snake_case. Durations are in
+ * **seconds**, Bun's own unit — unlike `ttl`, which is milliseconds and is not
+ * part of this block.
  */
 export interface PoolOptions {
   /** Maximum number of concurrent connections to the database. */
   max?: number;
+  /**
+   * Close a connection that has been idle for this many seconds; `0` keeps
+   * connections open. Does not limit how long a caller waits when the pool is
+   * busy (docs/research/bun-sql-connection-url-pool-params.md §7).
+   */
+  idleTimeout?: number;
+  /** Maximum time in seconds to wait when establishing a connection. */
+  connectionTimeout?: number;
+  /** Maximum lifetime in seconds of a connection; `0` means no maximum. */
+  maxLifetime?: number;
+  /** Whether Bun automatically creates prepared statements. */
+  prepare?: boolean;
 }
 
 /** The slice of a configured database entry that can declare pool options. */
@@ -42,10 +56,14 @@ export interface ResolvedPool {
 }
 
 /**
- * Bun's documented default maximum pool size. Stated here as the value the
- * resolver falls back to; Bun uses the same number.
+ * Bun's documented defaults. Stated here as the values the resolver falls back
+ * to; Bun uses the same numbers.
  */
 const DEFAULT_MAX = 10;
+const DEFAULT_IDLE_TIMEOUT = 0;
+const DEFAULT_CONNECTION_TIMEOUT = 30;
+const DEFAULT_MAX_LIFETIME = 0;
+const DEFAULT_PREPARE = true;
 
 /**
  * Resolve a database's effective pool options.
@@ -62,12 +80,22 @@ const DEFAULT_MAX = 10;
  *   was declared and every option falls back to Bun's default.
  */
 export function resolvePool(entry: PoolConfigSource | null | undefined): ResolvedPool {
+  const pool = entry?.pool;
   return {
     options: {
-      max: entry?.pool?.max ?? DEFAULT_MAX,
+      max: pool?.max ?? DEFAULT_MAX,
+      idleTimeout: pool?.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
+      connectionTimeout: pool?.connectionTimeout ?? DEFAULT_CONNECTION_TIMEOUT,
+      maxLifetime: pool?.maxLifetime ?? DEFAULT_MAX_LIFETIME,
+      prepare: pool?.prepare ?? DEFAULT_PREPARE,
     },
     sources: {
-      max: entry?.pool?.max !== undefined ? "config" : "default",
+      max: pool?.max !== undefined ? "config" : "default",
+      idleTimeout: pool?.idleTimeout !== undefined ? "config" : "default",
+      connectionTimeout:
+        pool?.connectionTimeout !== undefined ? "config" : "default",
+      maxLifetime: pool?.maxLifetime !== undefined ? "config" : "default",
+      prepare: pool?.prepare !== undefined ? "config" : "default",
     },
   };
 }

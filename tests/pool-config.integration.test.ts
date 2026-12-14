@@ -3,6 +3,7 @@ import { promises as fs } from "fs";
 import { join } from "path";
 import { startPostgresContainer } from "./_utils_/db-container";
 import {
+  countClientBackends,
   openBackendObserver,
   peakBackendsWhile,
 } from "./_utils_/backend-counter";
@@ -80,6 +81,72 @@ describe("pool block in the config file, end to end", () => {
       // ignored the config would run all four at once and open ten.
       expect(elapsedMs).toBeGreaterThanOrEqual(1800);
       expect(peak).toBeLessThanOrEqual(2);
+    } finally {
+      await observer.end();
+      pool.closeAll();
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  test("accepts the full pool block without breaking queries and applies idleTimeout", async () => {
+    // Every pool option set at once, read from a real file through the resolver
+    // into Bun's SQL client. `idleTimeout` is observable thanks to ticket 02's
+    // finding that it closes idle connections after N seconds — so this proves
+    // the option reached Bun rather than merely passing schema validation.
+    const tempDir = await fs.mkdtemp("/tmp/pg-mcp-pool-options-e2e-");
+    const configManager = new ConfigManager(join(tempDir, "config.json"));
+    await fs.writeFile(
+      join(tempDir, "config.json"),
+      JSON.stringify({
+        databases: {
+          testdb: {
+            url: connectionString,
+            ttl: 60000,
+            pool: {
+              max: 2,
+              idleTimeout: 2,
+              connectionTimeout: 5,
+              maxLifetime: 60,
+              prepare: false,
+            },
+          },
+        },
+        autoReload: false,
+        defaultDatabase: "testdb",
+      }),
+      "utf8",
+    );
+
+    const pool = new SqlPool();
+    const observer = openBackendObserver(connectionString);
+
+    try {
+      const first = (await invokeTool(
+        "pg_execute_query",
+        { query: "SELECT 1 AS n", database: "testdb" },
+        { configManager, pool },
+      )) as ToolEnvelope;
+      expect(first.error).toBeUndefined();
+
+      // A connection was opened by the query...
+      expect(await countClientBackends(observer)).toBeGreaterThan(0);
+
+      // ...and idleTimeout: 2 closes it within a few seconds.
+      const deadline = Date.now() + 8000;
+      let backends = await countClientBackends(observer);
+      while (backends > 0 && Date.now() < deadline) {
+        await Bun.sleep(200);
+        backends = await countClientBackends(observer);
+      }
+      expect(backends).toBe(0);
+
+      // The database still answers queries normally with prepare disabled.
+      const second = (await invokeTool(
+        "pg_execute_query",
+        { query: "SELECT 2 AS n", database: "testdb" },
+        { configManager, pool },
+      )) as ToolEnvelope;
+      expect(second.error).toBeUndefined();
     } finally {
       await observer.end();
       pool.closeAll();

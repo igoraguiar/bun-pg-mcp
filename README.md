@@ -50,7 +50,14 @@ The configuration file follows this JSON schema:
   "databases": {
     "database_name": {
       "url": "postgresql://user:password@host:port/database",
-      "ttl": 60000
+      "ttl": 60000,
+      "pool": {
+        "max": 10,
+        "idleTimeout": 0,
+        "connectionTimeout": 30,
+        "maxLifetime": 0,
+        "prepare": true
+      }
     }
   },
   "autoReload": true,
@@ -65,6 +72,13 @@ The configuration file follows this JSON schema:
   - `database_name`: Unique identifier for the database
     - `url`: PostgreSQL connection URL (required)
     - `ttl`: Time-to-live for connection pooling in milliseconds (default: 60000)
+    - `pool`: Optional per-database connection-pool settings; every field is optional and resolves independently.
+      **Timeouts and lifetimes here are in seconds (Bun's unit), unlike `ttl` above, which is in milliseconds.**
+      - `max`: Maximum concurrent connections to this database (integer ≥ 1, default 10)
+      - `idleTimeout`: Close a connection idle this many seconds; `0` keeps connections open (default 0). It does not limit how long a caller waits when the pool is busy.
+      - `connectionTimeout`: Seconds to wait when establishing a connection (default 30)
+      - `maxLifetime`: Maximum lifetime of a connection in seconds; `0` means no maximum (default 0)
+      - `prepare`: Whether Bun automatically creates prepared statements (boolean, default true)
 - `autoReload`: Enable automatic configuration reloading when the file changes (default: false)
 - `defaultDatabase`: Name of the database used when no `database` argument is given; also the required fixed database in single-database mode
 - `singleDatabase`: Enable single-database mode (default: false)
@@ -76,7 +90,12 @@ The configuration file follows this JSON schema:
   "databases": {
     "default": {
       "url": "postgresql://user:password@localhost:5432/myapp",
-      "ttl": 60000
+      "ttl": 60000,
+      "pool": {
+        "max": 20,
+        "idleTimeout": 1800,
+        "maxLifetime": 3600
+      }
     },
     "analytics": {
       "url": "postgresql://user:password@analytics-host:5432/analytics",

@@ -30,6 +30,12 @@ export function openBackendObserver(connectionString: string): SQL {
   });
 }
 
+/** Current number of server backends, excluding the sampling connection itself. */
+export async function countClientBackends(observer: SQL): Promise<number> {
+  const rows = await observer.unsafe(COUNT_CLIENT_BACKENDS);
+  return (rows[0] as { n: number })?.n ?? 0;
+}
+
 /** Outcome of {@linkcode peakBackendsWhile}. */
 export interface BackendPeak<T = void> {
   /** Most server backends open at any sample, excluding the sampler's own. */
@@ -53,8 +59,7 @@ export async function peakBackendsWhile<T>(
   let stopped = false;
   const sampler = (async () => {
     while (!stopped) {
-      const rows = await observer.unsafe(COUNT_CLIENT_BACKENDS);
-      peak = Math.max(peak, (rows[0] as { n: number })?.n ?? 0);
+      peak = Math.max(peak, await countClientBackends(observer));
       await Bun.sleep(50);
     }
   })();
