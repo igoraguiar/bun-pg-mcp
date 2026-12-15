@@ -62,6 +62,12 @@ All pool durations are seconds (ttl is milliseconds and is not applied to
 the pool). Invalid or conflicting same-URL settings fail startup naming the
 source; pool changes require a restart for already-connected databases.
 
+Query timeouts are not a pg-mcp option: add PostgreSQL's statement_timeout
+(in milliseconds, e.g. ?statement_timeout=120000 or
+?options=-c%20statement_timeout%3D120000) to a database URL and the server
+cancels statements that exceed it (SQLSTATE 57014). Applies per database
+entry and takes effect on restart.
+
 If no config exists but \`POSTGRES_URL\` is set, a default database named \`default\` is created and named as defaultDatabase.
 
 ## Single-Database Mode
@@ -243,6 +249,13 @@ Single-database mode:
   rest, cli); in cli mode passing --database is a hard error. The config
   auto-reload watcher is disabled, so a restart is the only way to change the
   fixed database.
+
+Query timeouts:
+  There is no pg-mcp query-timeout flag or config key. Add PostgreSQL's
+  statement_timeout (milliseconds) to a database URL, e.g.
+  ?statement_timeout=120000 or ?options=-c%20statement_timeout%3D120000.
+  The server cancels statements that exceed it (SQLSTATE 57014). Applies per
+  database entry and takes effect on restart.
 
 Config: PG_MCP_CONFIG_PATH or $HOME/.config/pg-mcp/config.json
 `);

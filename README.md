@@ -70,7 +70,7 @@ The configuration file follows this JSON schema:
 
 - `databases`: Object containing database configurations
   - `database_name`: Unique identifier for the database
-    - `url`: PostgreSQL connection URL (required)
+    - `url`: PostgreSQL connection URL (required). Its query string may carry pool options and PostgreSQL session parameters — including `statement_timeout` for query timeouts (see [Query Timeouts](#query-timeouts)).
     - `ttl`: Time-to-live for connection pooling in milliseconds (default: 60000)
     - `pool`: Optional per-database connection-pool settings; every field is optional and resolves independently.
       **Timeouts and lifetimes here are in seconds (Bun's unit), unlike `ttl` above, which is in milliseconds.**
@@ -163,6 +163,30 @@ Flags take effect in every mode, including `--database-url` runtime usage with n
 Every pool value is validated under the same bounds wherever it comes from — config file, CLI flag, URL parameter, or environment variable: `max` is an integer at least 1, the three durations are finite numbers at least 0 (seconds), and `prepare` is a boolean. An invalid value fails startup with an error naming the option and its source (for example the config file path and key, `PG_MCP_POOL_MAX`, the URL key, or `--pool-max`); pg-mcp never warns and falls back to a default.
 
 Because clients are cached per connection URL, two database entries that share the exact same URL must resolve to identical pool settings. Identical resolved settings are accepted (the aliasing case); any conflicting option fails startup and names both entries and the conflicting option. Conflicting resolved settings are detected per option, so a config value for one entry that disagrees with an environment default inherited by another entry is caught too.
+
+### Query Timeouts
+
+pg-mcp has no query-timeout key of its own. To cancel long-running queries, set PostgreSQL's **`statement_timeout`** on the database's connection URL; pg-mcp leaves it untouched and Bun forwards it to PostgreSQL as a session startup parameter, so the **server** cancels the statement (SQLSTATE `57014`, `canceling statement due to statement timeout`) instead of only the client giving up.
+
+```json
+{
+  "databases": {
+    "myapp": {
+      "url": "postgresql://user:password@localhost:5432/myapp?statement_timeout=120000"
+    }
+  }
+}
+```
+
+- **Unit is milliseconds** (`120000` = 120 s) — unlike the `pool` durations, which are in seconds.
+- Applies to every statement executed on that database entry's pooled connections, including pg-mcp's own schema/introspection queries.
+- Per database entry: add it to each URL that should be bounded. It also works with `POSTGRES_URL` and `--database-url`.
+- Applied when the connection is established, so changing it requires a restart (pool clients are cached, same as pool options).
+- Equivalent libpq-style form, if you prefer `options`: `?options=-c%20statement_timeout%3D120000`.
+
+This limits each individual statement, not the total time of a multi-statement transaction. On PostgreSQL 17+ you can also set `transaction_timeout` the same way.
+
+Note: the REST mode per-request timeout (30 s) only bounds the HTTP response; it does not cancel the query on PostgreSQL. Use `statement_timeout` for server-side cancellation in every mode.
 
 ### Migration from POSTGRES_URL
 
