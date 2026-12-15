@@ -100,6 +100,79 @@ describe("config.ts", () => {
         "Failed to load config"
       );
     });
+
+    it("should load a config declaring single-database mode", async () => {
+      const testConfig: Config = {
+        databases: {
+          default: {
+            url: "postgresql://user:pass@localhost:5432/testdb",
+            ttl: 60000,
+          },
+        },
+        autoReload: false,
+        singleDatabase: true,
+      };
+
+      await configManager.saveConfig(testConfig);
+
+      const loadedConfig = await configManager.loadConfig();
+
+      expect(loadedConfig?.singleDatabase).toBe(true);
+    });
+
+    it("should reject a non-boolean singleDatabase value", async () => {
+      await fs.writeFile(
+        TEST_CONFIG_PATH,
+        JSON.stringify({
+          databases: {},
+          autoReload: false,
+          singleDatabase: "yes",
+        }),
+        "utf8"
+      );
+
+      await expect(configManager.loadConfig()).rejects.toThrow(
+        "Invalid config"
+      );
+    });
+
+    it("should set defaultDatabase when bootstrapping from POSTGRES_URL", async () => {
+      process.env.POSTGRES_URL = "postgresql://user:pass@localhost:5432/testdb";
+
+      const config = await configManager.loadConfig();
+
+      expect(config?.defaultDatabase).toBe("default");
+      expect(config?.databases.default?.url).toBe(
+        "postgresql://user:pass@localhost:5432/testdb"
+      );
+    });
+
+    it("should return an in-memory fixed config in place of the file", async () => {
+      // A different config lives on disk...
+      await configManager.saveConfig({
+        databases: {
+          filedb: { url: "postgresql://u:***@localhost:5432/filedb", ttl: 60000 },
+        },
+        autoReload: false,
+      });
+
+      // ...but a ConfigManager carrying a fixed config must return that one,
+      // and resolve getConfig through it, never touching the file.
+      const fixedConfig: Config = {
+        databases: {
+          default: { url: "postgresql://u:***@localhost:5432/fixeddb", ttl: 60000 },
+        },
+        autoReload: false,
+        defaultDatabase: "default",
+      };
+      const fixedManager = new ConfigManager(TEST_CONFIG_PATH, fixedConfig);
+
+      const loaded = await fixedManager.loadConfig();
+      expect(loaded).toEqual(fixedConfig);
+
+      const db = await fixedManager.getConfig("default");
+      expect(db.url).toBe("postgresql://u:***@localhost:5432/fixeddb");
+    });
   });
 
   describe("saveConfig", () => {
@@ -531,5 +604,181 @@ describe("config.ts", () => {
         "Failed to load config: Invalid config:"
       );
     });
+  });
+
+  describe("pool configuration", () => {
+    const url = "postgresql://user:pass@localhost:5432/testdb";
+
+    it("should load a database entry that declares a pool block", async () => {
+      await configManager.saveConfig({
+        databases: {
+          testdb: { url, ttl: 60000, pool: { max: 4 } },
+        },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toEqual({ max: 4 });
+    });
+
+    it("should treat the pool block and its fields as optional", async () => {
+      await configManager.saveConfig({
+        databases: { testdb: { url, ttl: 60000 } },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toBeUndefined();
+    });
+
+    it.each([
+      ["zero", 0],
+      ["negative", -1],
+      ["fractional", 2.5],
+      ["non-numeric", "four"],
+      ["wrong type", { max: 4 }],
+    ])("should reject a pool maximum that is %s", async (_label, max) => {
+      await fs.writeFile(
+        TEST_CONFIG_PATH,
+        JSON.stringify({
+          databases: { testdb: { url, ttl: 60000, pool: { max } } },
+          autoReload: false,
+        }),
+        "utf8"
+      );
+
+      await expect(configManager.loadConfig()).rejects.toThrow(
+        /pool.*max|max.*pool/
+      );
+    });
+
+    it("should load every pool option when all are declared", async () => {
+      await configManager.saveConfig({
+        databases: {
+          testdb: {
+            url,
+            ttl: 60000,
+            pool: {
+              max: 4,
+              idleTimeout: 0,
+              connectionTimeout: 5,
+              maxLifetime: 3600,
+              prepare: false,
+            },
+          },
+        },
+        autoReload: false,
+      });
+
+      const loaded = await configManager.loadConfig();
+
+      expect(loaded?.databases.testdb?.pool).toEqual({
+        max: 4,
+        idleTimeout: 0,
+        connectionTimeout: 5,
+        maxLifetime: 3600,
+        prepare: false,
+      });
+    });
+
+    it.each(["idleTimeout", "connectionTimeout", "maxLifetime"] as const)(
+      "should accept zero for %s, meaning no limit where Bun says so",
+      async (key) => {
+        await configManager.saveConfig({
+          databases: {
+            testdb: { url, ttl: 60000, pool: { [key]: 0 } },
+          },
+          autoReload: false,
+        });
+
+        const loaded = await configManager.loadConfig();
+
+        expect(loaded?.databases.testdb?.pool?.[key]).toBe(0);
+      }
+    );
+
+    it.each([
+      ["idleTimeout", -1],
+      ["idleTimeout", "five"],
+      ["idleTimeout", true],
+      ["connectionTimeout", -1],
+      ["connectionTimeout", "five"],
+      ["connectionTimeout", true],
+      ["maxLifetime", -1],
+      ["maxLifetime", "five"],
+      ["maxLifetime", true],
+      ["prepare", "false"],
+      ["prepare", 1],
+      ["prepare", null],
+    ])(
+      "should reject a pool %s that is %p, naming the key",
+      async (key, value) => {
+        await fs.writeFile(
+          TEST_CONFIG_PATH,
+          JSON.stringify({
+            databases: { testdb: { url, ttl: 60000, pool: { [key]: value } } },
+            autoReload: false,
+          }),
+          "utf8"
+        );
+
+        await expect(configManager.loadConfig()).rejects.toThrow(key);
+      }
+    );
+
+    it.each([
+      ["idleTimeout", Infinity],
+      ["connectionTimeout", Infinity],
+      ["maxLifetime", Infinity],
+    ] as const)(
+      "should reject a non-finite %s",
+      async (key, value) => {
+        await expect(
+          configManager.saveConfig({
+            databases: {
+              testdb: { url, ttl: 60000, pool: { [key]: value } },
+            },
+            autoReload: false,
+          })
+        ).rejects.toThrow(key);
+      }
+    );
+  });
+});
+
+
+describe("config file pool validation errors", () => {
+  it("names the option and the config file as the source", async () => {
+    const tempDir = await fs.mkdtemp("/tmp/pg-mcp-test-");
+    const configPath = join(tempDir, "config.json");
+    try {
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          databases: {
+            broken: {
+              url: "postgresql://u:p@localhost:5432/db",
+              ttl: 60000,
+              pool: { max: 0 },
+            },
+          },
+          autoReload: false,
+        }),
+        "utf8",
+      );
+      const manager = new ConfigManager(configPath);
+      try {
+        await manager.loadConfig();
+        throw new Error("expected config validation to fail");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        expect(message).toMatch(/config file/i);
+        expect(message).toContain("max");
+      }
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,7 +1,13 @@
-import { z } from "zod";
-import { handlers } from "./handlers.js";
-import { ConfigManager } from "./config.js";
+import { handlers, listToolCatalog } from "./handlers.js";
 import { SqlPool } from "./sql-pool.js";
+import { invokeTool } from "./invoke.js";
+import { buildConfigManager, confirmFixedDatabase } from "./bootstrap.js";
+import { resolveMode, type ModeCliArgs } from "./mode.js";
+import { POOL_CLI_FLAGS, validatePoolConfiguration, type PoolCliArgs } from "./pool-config.js";
+
+const POOL_FLAG_TOKENS = new Set(
+	Object.values(POOL_CLI_FLAGS).map((flag) => `--${flag}`),
+);
 
 function coerceValue(value: string): any {
 	if (value === "true") return true;
@@ -26,6 +32,13 @@ export function parseCliArgs(argv: string[]) {
 		if (!token) continue;
 		if (token === "--mode" || token === "-m") {
 			i++;
+			continue;
+		}
+		if (POOL_FLAG_TOKENS.has(token)) {
+			const next = argv[i + 1];
+			if (next && !next.startsWith("--")) {
+				i++;
+			}
 			continue;
 		}
 		if (token === "--tool" || token === "-t") {
@@ -96,11 +109,7 @@ export function getToolSchema(toolName: string) {
  * Print CLI help as JSON to stdout: usage, supported flags, and available tools.
  */
 export function printHelp() {
-	const tools = handlers.map(h => ({
-		name: h.name,
-		description: h.description,
-		args: Object.keys(h.schema),
-	}));
+	const tools = listToolCatalog();
 	const flags = [
 		{ flag: "--tool, -t <name>", description: "Tool to execute (required unless --help or --skill is given)" },
 		{ flag: "--database, -d <name>", description: "Target database; required when multiple databases are configured" },
@@ -140,50 +149,45 @@ export function printToolHelp(toolName: string) {
 	}, null, 2));
 }
 
+/**
+ * Run a single tool from the CLI and return its canonical JSON envelope.
+ *
+ * The CLI constructs a fresh dependency pair per invocation (one-shot process),
+ * then delegates all validation / timing / envelope work to the shared
+ * {@link invokeTool} core so every transport executes tools identically.
+ *
+ * The mode is resolved here (CLI inputs + env + config) so the lockdown holds
+ * on this transport too: in single-database mode a `database` argument is a
+ * hard error rather than a silently ignored flag, and `--database-url`
+ * presents its fixed database through an in-memory config exactly as the
+ * long-lived transports do.
+ */
 export async function runTool(
 	toolName: string,
-	args: Record<string, any>,
+	args: Record<string, unknown>,
 	_verbose = false,
+	cli: ModeCliArgs & { pool?: PoolCliArgs } = {},
 ) {
-	const handler = handlers.find((h) => h.name === toolName);
-	if (!handler) {
-		return {
-			tool: toolName,
-			durationMs: 0,
-			timestamp: new Date().toISOString(),
-			error: `Tool ${toolName} not found`,
-		};
-	}
-	// Zod pre-validation
-	try {
-		z.object(handler.schema).parse(args);
-	} catch (e: any) {
-		return {
-			tool: toolName,
-			durationMs: 0,
-			timestamp: new Date().toISOString(),
-			error: `Invalid arguments: ${e.message}`,
-		};
-	}
-	const configManager = new ConfigManager();
+	const configManager = buildConfigManager(cli.databaseUrl);
 	const pool = new SqlPool();
-	const start = performance.now();
-	try {
-		const result = await handler.handler(configManager, pool, args);
-		const durationMs = Math.round(performance.now() - start);
-		return {
-			tool: toolName,
-			durationMs,
-			timestamp: new Date().toISOString(),
-			result,
-		};
-	} catch (err: any) {
-		const durationMs = Math.round(performance.now() - start);
-		return {
-			tool: toolName,
-			durationMs,
-			timestamp: new Date().toISOString(),
-			error: err?.message ?? "Unknown error",
-		};
+	const config = await configManager.loadConfig();
+	validatePoolConfiguration(config, { env: process.env, cli: cli.pool });
+	const mode = resolveMode(cli, process.env, config);
+	if (mode.singleDatabase) {
+		// A database argument is meaningless when the server serves exactly one
+		// fixed database: reject it loudly instead of silently ignoring it.
+		if (args.database !== undefined) {
+			throw new Error(
+				"--database is not accepted in single-database mode; the server serves a single fixed database",
+			);
+		}
+		// Fail loudly on a misconfigured lockdown and name the fixed database.
+		confirmFixedDatabase(mode, config);
 	}
+	return invokeTool(toolName, args, {
+		configManager,
+		pool,
+		mode,
+		poolCli: cli.pool,
+	});
 }

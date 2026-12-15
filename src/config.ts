@@ -3,6 +3,15 @@ import path from "path";
 import { z } from "zod";
 import * as fsSync from "fs";
 
+function formatConfigIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+      return `${path}: ${issue.message}`;
+    })
+    .join("; ");
+}
+
 export function resolveConfigPath(customPath?: string): string {
   if (customPath) {
     return customPath;
@@ -18,9 +27,32 @@ export function resolveConfigPath(customPath?: string): string {
   return configPath;
 }
 
+/**
+ * Per-database connection-pool options (ADR-0002). Every field is optional and
+ * each one resolves independently, so setting a single option never requires
+ * restating its siblings.
+ *
+ * Durations in this block are **seconds** — Bun's own unit — which deliberately
+ * differs from `ttl`'s milliseconds; the divergence is documented rather than
+ * papered over, and `ttl` stays as it is (separate ticket).
+ */
+export const PoolSchema = z.object({
+  /** Maximum number of concurrent connections to this database. */
+  max: z.number().int().min(1).optional(),
+  /** Seconds an idle connection is kept open; 0 keeps them open. */
+  idleTimeout: z.number().finite().min(0).optional(),
+  /** Seconds to wait when establishing a connection. */
+  connectionTimeout: z.number().finite().min(0).optional(),
+  /** Seconds a connection may live; 0 means no maximum. */
+  maxLifetime: z.number().finite().min(0).optional(),
+  /** Whether Bun automatically creates prepared statements. */
+  prepare: z.boolean().optional(),
+});
+
 export const DbEntrySchema = z.object({
   url: z.string(),
   ttl: z.number().min(0).default(60000),
+  pool: PoolSchema.optional(),
 });
 
 export type DbEntry = z.infer<typeof DbEntrySchema>;
@@ -29,6 +61,10 @@ export const ConfigSchema = z.object({
   databases: z.record(DbEntrySchema),
   autoReload: z.boolean().default(false),
   defaultDatabase: z.string().optional(),
+  // Optional rather than .default(false): a Zod default would make the key
+  // required in the inferred Config type, and absent already means "off" to
+  // resolveMode.
+  singleDatabase: z.boolean().optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -40,8 +76,18 @@ export class ConfigManager {
   private reloadTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private configPath: string | (() => string) = resolveConfigPath
+    private configPath: string | (() => string) = resolveConfigPath,
+    private fixedConfig: Config | null = null
   ) {}
+
+  /**
+   * A ConfigManager backed by an in-memory config instead of a file — used for
+   * single-database mode's `--database-url` fixed database, which is
+   * runtime-only and never read from or written to disk.
+   */
+  static forFixedDatabase(config: Config): ConfigManager {
+    return new ConfigManager(resolveConfigPath, config);
+  }
 
   /**
    * Returns the configuration file path
@@ -62,16 +108,21 @@ export class ConfigManager {
   }
 
   /**
-   * Loads the configuration from file
+   * Loads the configuration from file, or returns the in-memory fixed config
+   * when one was supplied (single-database mode's `--database-url`).
    */
   async loadConfig(): Promise<Config | null> {
+    if (this.fixedConfig) {
+      return this.fixedConfig;
+    }
     try {
       const data = await fs.readFile(this.getConfigPath(), "utf8");
       const parsed = JSON.parse(data);
       const result = ConfigSchema.safeParse(parsed);
       if (!result.success) {
         throw new Error(
-          "Invalid config: " + JSON.stringify(result.error.issues)
+          "Invalid config: config file values are invalid: " +
+            formatConfigIssues(result.error)
         );
       }
       return result.data;
@@ -92,6 +143,9 @@ export class ConfigManager {
           const config: Config = {
             databases: dbEntry ? { default: dbEntry } : {},
             autoReload: true,
+            // Name the generated entry as the default so env-var-only setups
+            // can also run in single-database mode.
+            ...(dbEntry ? { defaultDatabase: "default" } : {}),
           };
           await this.saveConfig(config);
           return config;
@@ -112,7 +166,10 @@ export class ConfigManager {
     // Validate before saving
     const result = ConfigSchema.safeParse(config);
     if (!result.success) {
-      throw new Error("Invalid config: " + JSON.stringify(result.error.issues));
+      throw new Error(
+        "Invalid config: config file values are invalid: " +
+          formatConfigIssues(result.error)
+      );
     }
     const tmpPath = this.getConfigPath() + ".tmp";
     try {
@@ -138,7 +195,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(dbConfig);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     config.databases[name] = result.data;
@@ -156,12 +214,17 @@ export class ConfigManager {
     if (!config.databases[name]) {
       throw new Error(`Database name '${name}' not found`);
     }
-    const updated = { ...config.databases[name], ...update };
+    const existing = config.databases[name];
+    const mergedUpdate: Partial<DbEntry> = { ...update };
+    if (update.pool !== undefined) {
+      mergedUpdate.pool = { ...(existing.pool ?? {}), ...update.pool };
+    }
+    const updated = { ...existing, ...mergedUpdate };
     const result = DbEntrySchema.safeParse(updated);
     if (!result.success) {
       throw new Error(
-        "Invalid updated database config: " +
-          JSON.stringify(result.error.issues)
+        "Invalid updated database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     config.databases[name] = result.data;
@@ -208,7 +271,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(db);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     return result.data;
@@ -226,7 +290,8 @@ export class ConfigManager {
       const result = DbEntrySchema.safeParse(db);
       if (!result.success) {
         throw new Error(
-          "Invalid database config: " + JSON.stringify(result.error.issues)
+          "Invalid database config in config file: " +
+            formatConfigIssues(result.error)
         );
       }
       return result.data;
@@ -245,7 +310,8 @@ export class ConfigManager {
     const result = DbEntrySchema.safeParse(db);
     if (!result.success) {
       throw new Error(
-        "Invalid database config: " + JSON.stringify(result.error.issues)
+        "Invalid database config in config file: " +
+          formatConfigIssues(result.error)
       );
     }
     return result.data;

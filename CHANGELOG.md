@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-15
+
+### Added
+
+- add --mode rest --skill documentation output
+- expose effective pool values and editable pool blocks in tools
+- fail fast on invalid or conflicting pool settings
+- add top-precedence CLI pool flags
+- read pool options from connection URLs strictly
+- add environment variable defaults for pool options
+- configure remaining SQL pool options per database
+- configure the SQL connection pool maximum per database
+- enforce single-database mode on REST, CLI and HTTP
+- add --database-url runtime fixed database
+- declare single-database mode via env var and CLI flag
+- add config-declared single-database mode over stdio MCP
+- add pure mode-resolution and catalog-derivation module
+- add REST network guards and stderr request logging
+- add REST discovery and health endpoints for --mode rest
+- add authenticated REST invoke endpoint for --mode rest
+
+### Changed
+
+- extract shared invocation core and long-lived bootstrap for REST mode
+
+### Tests
+
+- prove graceful shutdown closes live DB connections (ticket 08)
+- prove REST security guarantees against a live database (ticket 06)
+
+### Documentation
+
+- document statement_timeout as the query-timeout mechanism
+- document pool configuration, units, precedence and glossary
+- add handoff for connection pool configuration
+- add connection pool configuration spec and nine tickets
+- add connection pool configuration ADR and Bun SQL research
+- conclude single-database-mode with completion report
+- document single-database mode in help, skill and README
+- Add single-database mode spec, tickets, glossary and ADR
+- mark REST API mode feature as resolved in tracker
+- document REST API mode in help, skill doc and README (ticket 07)
+- add REST API mode spec and tracker tickets
+
+### Chore
+
+- add project agent skills and lockfile
+
 ## [1.3.3] - 2026-12-01
 
 ### Fixed

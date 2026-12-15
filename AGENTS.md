@@ -21,6 +21,7 @@ src/
   server.ts         # MCP server factory, prompts & tools registration
   config.ts         # ConfigManager with auto-reload watcher
   sql-pool.ts       # Lazy connection pool with TTL reaper
+  pool-config.ts    # Pure resolver: config pool block -> effective SQL client options
   handlers.ts       # Tool handlers (pg_*, pg_db_*)
   cli.ts            # CLI argument parsing & execution
   db/

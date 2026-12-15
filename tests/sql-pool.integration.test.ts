@@ -1,4 +1,3 @@
-import { SQL } from "bun";
 import {
   beforeAll,
   afterAll,
@@ -9,6 +8,10 @@ import {
   afterEach,
 } from "bun:test";
 import { startPostgresContainer } from "./_utils_/db-container";
+import {
+  openBackendObserver,
+  peakBackendsWhile,
+} from "./_utils_/backend-counter";
 import { SqlPool } from "../src/sql-pool";
 import type { Config } from "../src/config";
 
@@ -379,6 +382,84 @@ describe("SqlPool Integration Tests", () => {
       // Should work with new client
       const result: Array<{ num: number }> = await client2`SELECT 1 as num`;
       expect(result[0]?.num).toBe(1);
+    });
+  });
+
+  describe("pool maximum enforcement", () => {
+    test("never opens more simultaneous connections than the configured maximum", async () => {
+      const client = pool.get(connectionUri, { max: 2 });
+      const observer = openBackendObserver(connectionUri);
+
+      try {
+        const { peak, elapsedMs, result } = await peakBackendsWhile(observer, () =>
+          Promise.all(
+            [0, 1, 2, 3].map((i) => client`SELECT pg_sleep(1), ${i} as i`),
+          ),
+        );
+
+        // The cap holds: four concurrent queries never produced more than two.
+        expect(peak).toBeLessThanOrEqual(2);
+        // Four one-second queries through a two-connection pool take two waves, so
+        // the extras queued instead of opening more connections.
+        expect(elapsedMs).toBeGreaterThanOrEqual(1800);
+        // …and every queued query still completed correctly, in order of issue.
+        expect(result.map((rows: Array<{ i: number }>) => rows[0]?.i)).toEqual([
+          0, 1, 2, 3,
+        ]);
+      } finally {
+        await observer.end();
+      }
+    }, 20000);
+
+    test("opens more connections when a larger maximum is configured", async () => {
+      // Sensitivity companion: if the configured maximum were ignored (leaving Bun's
+      // default of ten) or pinned low, this could not observe more connections than
+      // the two-connection case above.
+      const client = pool.get(connectionUri, { max: 6 });
+      const observer = openBackendObserver(connectionUri);
+
+      try {
+        const { peak } = await peakBackendsWhile(observer, () =>
+          Promise.all(
+            [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+              client`SELECT pg_sleep(1), ${i} as i`,
+            ),
+          ),
+        );
+
+        expect(peak).toBeGreaterThan(2);
+        expect(peak).toBeLessThanOrEqual(6);
+      } finally {
+        await observer.end();
+      }    }, 20000);
+
+    test("a config reload that changes only pool settings keeps the live client", async () => {
+      // Pool settings apply when a client is created, so editing them must not
+      // rebuild or close a client that may have queries in flight (ADR-0002).
+      const first = pool.get(connectionUri, { max: 2 });
+      await first`SELECT 1 as num`;
+
+      pool.reconcile({
+        databases: { db1: { url: connectionUri, ttl: 60000, pool: { max: 8 } } },
+        autoReload: true,
+      });
+
+      // Same client instance, still usable — not rebuilt, not closed.
+      const after = pool.get(connectionUri);
+      expect(after).toBe(first);
+      const result: Array<{ num: number }> = await after`SELECT 1 as num`;
+      expect(result[0]?.num).toBe(1);
+    });
+
+    test("still evicts a database removed from the config", async () => {
+      const before = pool.get(connectionUri);
+      await before`SELECT 1 as num`;
+
+      pool.reconcile({ databases: {}, autoReload: true });
+
+      // Removal is unaffected by pool settings: the client is gone.
+      const after = pool.get(connectionUri);
+      expect(after).not.toBe(before);
     });
   });
 });
