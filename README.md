@@ -239,6 +239,8 @@ pg-mcp --mode rest [--rest-host <host>] [--rest-port <port>] [--api-token <token
 
 The bind port is distinct from http mode (`3838`) to avoid accidental collisions.
 
+Print a ready-to-use agent skill for this transport with `pg-mcp --mode rest --skill` (analogous to `pg-mcp --mode cli --skill`).
+
 ### Authentication
 
 Every protected route requires a Bearer token. Supply it with `--api-token` or the `PG_MCP_API_TOKEN` environment variable; the token is never persisted into the config file. Send it as an `Authorization` header:

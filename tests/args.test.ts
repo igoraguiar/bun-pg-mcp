@@ -146,6 +146,17 @@ describe("parseMainArgs", () => {
     expect(args.mode).toBe("cli");
     expect(args.databaseUrl).toBe(url);
   });
+
+  test("defaults skill to false", () => {
+    expect(parseMainArgs([]).skill).toBe(false);
+  });
+
+  test("parses --skill in rest mode without consuming the next arg", () => {
+    const args = parseMainArgs(["--mode", "rest", "--skill", "--rest-port", "5678"]);
+    expect(args.mode).toBe("rest");
+    expect(args.skill).toBe(true);
+    expect(args.restPort).toBe("5678");
+  });
 });
 
 

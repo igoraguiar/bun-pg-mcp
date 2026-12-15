@@ -20,6 +20,8 @@ export type MainArgs = {
   databaseUrl?: string;
   /** Raw `--pool-*` flag values, fed to the pool resolver as the CLI layer. */
   pool: PoolCliArgs;
+  /** `--skill` — print the transport skill documentation and exit (rest mode). */
+  skill: boolean;
   help: boolean;
   helpTool?: string;
 };
@@ -40,6 +42,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     '--rest-port',
     '--api-token',
     '--version',
+    '--skill',
     '--single-database',
     '--database-url',
     ...poolFlagNames.map((flag) => `--${flag}`),
@@ -47,7 +50,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
   // Boolean flags take no value, so the next argv entry must not be consumed
   // as one — a stray non-flag entry after them would otherwise be pulled into
   // the parse and rejected as an unexpected positional.
-  const booleanFlags = new Set(['--version', '--single-database']);
+  const booleanFlags = new Set(['--version', '--skill', '--single-database']);
   const filtered: string[] = [];
   let help = false;
   let helpTool: string | undefined;
@@ -104,6 +107,10 @@ export function parseMainArgs(argv: string[]): MainArgs {
         type: "boolean",
         default: false,
       },
+      skill: {
+        type: "boolean",
+        default: false,
+      },
       "single-database": {
         type: "boolean",
         default: false,
@@ -136,6 +143,7 @@ export function parseMainArgs(argv: string[]): MainArgs {
     restPort: String(values["rest-port"] ?? "3839"),
     apiToken: apiToken || undefined,
     version: Boolean(values.version),
+    skill: Boolean(values.skill),
     singleDatabase: Boolean(values["single-database"]),
     databaseUrl: (values["database-url"] as string | undefined) || undefined,
     pool,

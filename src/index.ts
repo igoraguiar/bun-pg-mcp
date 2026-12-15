@@ -15,11 +15,14 @@ import { createRestApp, resolveBindHost } from "./rest";
 import { parseCliArgs, printHelp, printToolHelp, runTool } from "./cli";
 import { validatePoolConfiguration, type PoolCliArgs } from "./pool-config";
 
+function getBunPgMcpFile() {
+  return import.meta.file === "index.ts"
+    ? `bun run ${import.meta.path}`
+    : import.meta.file;
+}
+
 function printSkill() {
-  const bunPgMcpFile =
-    import.meta.file === "index.ts"
-      ? `bun run ${import.meta.path}`
-      : import.meta.file;
+  const bunPgMcpFile = getBunPgMcpFile();
   console.log(`---
 name: pg-mcp-cli
 description: Use bun-pg-mcp CLI mode to query and manage PostgreSQL databases via command line with JSON output.
@@ -195,6 +198,76 @@ curl -s http://<host>:<port>/healthz
 `);
 }
 
+function printRestSkill() {
+  const bunPgMcpFile = getBunPgMcpFile();
+  console.log(`---
+name: pg-mcp-rest
+description: Use bun-pg-mcp REST mode to invoke PostgreSQL tools over HTTP with JSON responses.
+---
+
+# pg-mcp REST API Usage
+
+## Purpose
+This skill teaches an agent how to use bun-pg-mcp in \`--mode rest\` to invoke PostgreSQL tools over plain HTTP and receive JSON responses.
+
+## Start the server
+${bunPgMcpFile} --mode rest [--rest-host <host>] [--rest-port <port>] [--api-token <token>]
+
+Default port is \`3839\`. The bind host depends on authentication: without a token the server binds loopback only (\`127.0.0.1\`) unless an explicit non-loopback \`--rest-host\` is passed, in which case it warns. With a token the requested host wins, defaulting to \`0.0.0.0\`.
+
+## Authentication
+Every protected route requires a Bearer token supplied via \`--api-token\` or the \`PG_MCP_API_TOKEN\` environment variable. The token is never persisted into the config file. Send it on each request:
+Authorization: Bearer <token>
+
+Missing or invalid tokens get a \`401\` JSON body (\`{ "error": "Invalid or missing bearer token" }\`) before any handler runs. \`GET /healthz\` is open and needs no token.
+
+## Endpoints
+- \`POST /api/invoke\`   Invoke any registered tool. Body: \`{ "tool": "<name>", "args": { ... } }\`. Returns the same JSON envelope as CLI mode.
+- \`GET  /api/tools\`    List every registered tool with name, description and argument names (behind auth).
+- \`GET  /healthz\`      Liveness probe returning \`status\`, \`version\`, \`databaseCount\` and \`singleDatabase\`; no secrets and no auth required.
+
+Response envelope (success):
+{ "tool": "<name>", "durationMs": 0, "timestamp": "ISO", "result": ... }
+Response envelope (failure):
+{ "tool": "<name>", "durationMs": 0, "timestamp": "ISO", "error": "..." }
+
+Status mapping: 200 success; 401 missing/invalid auth; 404 unknown tool; 400 malformed body or validation failure; 500 runtime failure.
+
+## Examples
+Invoke a tool using an environment token:
+curl -s http://<host>:<port>/api/invoke \\
+  -H "Authorization: Bearer $PG_MCP_API_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"tool":"pg_db_list","args":{}}'
+
+List schemas on a database:
+curl -s http://<host>:<port>/api/invoke \\
+  -H "Authorization: Bearer $PG_MCP_API_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"tool":"pg_list_schemas","args":{"database":"default"}}'
+
+Run a read-only query:
+curl -s http://<host>:<port>/api/invoke \\
+  -H "Authorization: Bearer $PG_MCP_API_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"tool":"pg_execute_query","args":{"query":"SELECT 1","database":"default"}}'
+
+List registered tools:
+curl -s http://<host>:<port>/api/tools -H "Authorization: Bearer $PG_MCP_API_TOKEN"
+
+Health check (no auth required):
+curl -s http://<host>:<port>/healthz
+
+## Behavior Notes
+- Tool names and argument schemas are identical to MCP and CLI modes; discover the live catalog with \`GET /api/tools\`.
+- Credentials are redacted in URLs exactly like CLI/MCP, and read-only query enforcement is inherited unchanged (write attempts fail).
+- Default request body limit is 1 MiB; oversized bodies are rejected before the handler runs.
+- The per-request invoke timeout is 30 s: an expired request answers with a failure envelope, but the query is not cancelled on PostgreSQL. To cancel server-side, add \`statement_timeout\` (milliseconds) to the database URL, e.g. \`?statement_timeout=120000\`.
+- In single-database mode (\`--single-database\`, \`PG_MCP_SINGLE_DATABASE=1\`, or config \`singleDatabase\`), the \`pg_db_*\` tools and \`get_url\` are omitted from \`/api/tools\` and the invoke path, and no tool accepts a \`database\` argument.
+- Configuration is read from \`PG_MCP_CONFIG_PATH\` (default \`$HOME/.config/pg-mcp/config.json\`); the \`databases\` map defines connection URLs, and \`defaultDatabase\` selects the default when a tool call omits \`database\`.
+`);
+}
+
 function printMainHelp() {
   console.log(`pg-mcp - PostgreSQL Model Context Protocol server
 
@@ -207,6 +280,8 @@ Usage:
                                       Start REST API server (POST /api/invoke)
   pg-mcp --mode cli --tool <name> [--database <name>] [--key value...]
                                       Run a tool via CLI (JSON output)
+  pg-mcp --mode cli --skill          Print the CLI skill documentation
+  pg-mcp --mode rest --skill         Print the REST API skill documentation
   pg-mcp --version                    Print version and exit
   pg-mcp --help                       Print this help
   pg-mcp --help <tool>                Print help for a specific CLI tool
@@ -230,6 +305,7 @@ Flags:
   --pool-connection-timeout <seconds>  Seconds to wait when establishing a connection
   --pool-max-lifetime <seconds>        Maximum connection lifetime in seconds
   --pool-prepare <bool>  Prepared statements: true, false, 1 or 0
+  --skill                Print the mode-specific skill documentation (cli or rest) and exit
   --version              Print version and exit
   --help, -h [tool]      Print this help, or help for a specific CLI tool
 
@@ -294,6 +370,10 @@ if (Bun.main === import.meta.path) {
     } else {
       printMainHelp();
     }
+    process.exit(0);
+  }
+  if (args.skill && args.mode === "rest") {
+    printRestSkill();
     process.exit(0);
   }
   if (args.mode === "stdio") {
